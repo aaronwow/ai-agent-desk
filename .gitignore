@@ -1,0 +1,7 @@
+.local/
+.env
+node_modules/
+dist/
+*.exe
+*.log
+server/hack/config.local.yaml

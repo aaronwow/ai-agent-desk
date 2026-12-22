@@ -1,0 +1,43 @@
+server:
+  # 第一阶段只在本机使用。开启测试账号登录时，非本机地址会拒绝启动。
+  address: "127.0.0.1:8790"
+  openapiPath: "/api.json"
+  dumpRouterMap: false
+  accessLogEnabled: false
+  # 由请求的 Host 决定，防止恶意网页把域名指到本机再读取数据。
+  allowedHosts: ["127.0.0.1", "localhost", "::1"]
+  webRoot: "../web/dist"
+
+auth:
+  # 仅本机开发使用，点名字即登录。
+  devLogin: true
+  sessionHours: 336
+
+logger:
+  level: "info"
+  stdout: true
+
+# 连接信息由环境变量或仓库根目录的 .env 提供。
+database:
+  default:
+    type: "pgsql"
+    protocol: "tcp"
+    role: "master"
+    host: "127.0.0.1"
+    port: "55440"
+    name: "agentdesk"
+    namespace: "agentdesk"
+    timezone: "UTC"
+    maxIdle: 10
+    maxOpen: 40
+    maxLifeTime: "30m"
+    maxIdleTime: "0s"
+    queryTimeout: "30s"
+    execTimeout: "30s"
+    tranTimeout: "60s"
+    prepareTimeout: "0s"
+    createdAt: "created_at"
+    updatedAt: "updated_at"
+    deletedAt: "deleted_at"
+    timeMaintainDisabled: false
+    debug: false

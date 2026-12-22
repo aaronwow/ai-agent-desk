@@ -1,0 +1,13 @@
+# 生成 DAO：运行 hack/gen-dao.ps1，它用 .env 临时补上连接串，不提交任何凭据。
+gfcli:
+  gen:
+    dao:
+      - tables: "workspace,app_user,user_identity,user_session,project,member,agent,agent_token,task_group,task,task_link,claim,resource_lock,event,work_note,artifact,notification,idempotency"
+        jsonCase: "CamelLower"
+        fileNameCase: "Snake"
+        descriptionTag: false
+        typeMapping:
+          uuid:
+            type: string
+          jsonb:
+            type: string
