@@ -18,7 +18,7 @@ sh scripts/build.sh
 | Mac，Apple 芯片 | 在终端运行 `./dist/agentdesk-mac-arm64` |
 | Mac，Intel | 在终端运行 `./dist/agentdesk-mac-amd64` |
 
-也可以不编译，在本文件夹直接运行 `go run .`。
+也可以不编译（同样需要 Go）：Windows 双击本文件夹里的 `start.bat`，Mac 双击 `start.command`，或在终端运行 `go run .`。
 
 浏览器会自动打开 <http://127.0.0.1:8790>。关掉程序窗口就会停止，使用期间要一直开着。
 
