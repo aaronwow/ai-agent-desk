@@ -1,4 +1,4 @@
-.local/
 .env
-__pycache__/
 *.log
+*.exe
+dist/
