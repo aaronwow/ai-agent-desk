@@ -1,3 +1,0 @@
-# esbuild 的安装脚本只是优化启动，不运行也能用。
-allowBuilds:
-  esbuild: false

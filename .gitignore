@@ -1,7 +1,4 @@
 .local/
 .env
-node_modules/
-dist/
-*.exe
+__pycache__/
 *.log
-server/hack/config.local.yaml
