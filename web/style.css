@@ -42,6 +42,7 @@ main { padding: 22px 26px 48px; }
 .asks { background: var(--warn-soft); border-radius: 8px; padding: 12px 14px; margin-bottom: 18px; display: grid; gap: 10px; }
 .asks h2 { color: var(--warn); }
 .ask { display: flex; justify-content: space-between; gap: 12px; align-items: center; }
+.ask .row { flex: none; }
 .board { display: grid; grid-template-columns: repeat(5, minmax(170px, 1fr)); gap: 14px; overflow-x: auto; padding-bottom: 8px; align-items: start; }
 .lane { min-width: 0; }
 .lane h2 { padding: 0 2px 8px; display: flex; gap: 6px; }
