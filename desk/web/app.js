@@ -1,0 +1,197 @@
+"use strict";
+const $ = s => document.querySelector(s);
+const TABS = {home: "总览", tasks: "任务", roles: "岗位", time: "耗时与改进", facts: "经验"};
+let S, tab = TABS[location.hash.slice(1)] ? location.hash.slice(1) : "home", last = "";
+const filter = {status: "open", dept: "", q: ""};
+
+/** 建元素。文字一律走文本节点，任务内容不会被当成网页代码。 */
+function el(tag, props, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "value") e.value = v;
+    else e.setAttribute(k === "cls" ? "class" : k, v === true ? "" : v);
+  }
+  e.append(...kids.flat().filter(k => k != null && k !== false));
+  return e;
+}
+const role = id => S.roles.find(r => r.id === id) || {name: id, dept: ""};
+const task = n => S.tasks.find(t => t.num === n);
+const span = s => s < 90 ? Math.round(s) + " 秒" : s < 600 ? Math.floor(s / 60) + " 分 " + Math.round(s % 60) + " 秒" : s < 5400 ? Math.round(s / 60) + " 分钟" : (s / 3600).toFixed(1) + " 小时";
+const day = t => t ? new Date(t * 1000).toLocaleString("zh-CN", {month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit"}) : "";
+const card = (title, ...kids) => el("section", {}, title && el("h2", {}, title), ...kids);
+const none = text => el("p", {cls: "soft"}, text);
+
+let timer;
+function toast(text) {
+  $("#toast").textContent = text; $("#toast").classList.add("on");
+  clearTimeout(timer); timer = setTimeout(() => $("#toast").classList.remove("on"), 5000);
+}
+async function get(url) {
+  const r = await fetch(url), data = await r.json();
+  if (!r.ok) throw Error(data.error);
+  return data;
+}
+async function act(name, args, extra) {
+  try {
+    const r = await fetch("/api/do", {method: "POST", headers: {"Content-Type": "application/json", "X-Desk": "1"}, body: JSON.stringify({do: name, args, with: extra || {}})});
+    const data = await r.json();
+    if (!r.ok) throw Error(data.error);
+    await load(true);
+    return true;
+  } catch (e) { toast(e.message || "看板没有响应，确认它还开着"); return false; }
+}
+
+function state(t) {
+  const wait = t.status === "todo" && t.waits.length;
+  return el("span", {cls: "tag " + t.status}, wait ? "等 " + t.waits.map(n => "T" + n).join("、") : S.names[t.status]);
+}
+const row = t => el("button", {cls: "row", onclick: () => open(t.num)},
+  el("span", {cls: "tag"}, "T" + t.num), el("span", {cls: "grow"}, t.title), el("span", {cls: "tag"}, role(t.role).name), state(t));
+
+/** 弹出表单，提交成功才关闭。 */
+function form(title, fields, button, send) {
+  const box = $("#box"), inputs = {};
+  const body = fields.map(f => {
+    let e;
+    if (f.choose) e = el("select", {}, f.choose.map(([v, n]) => el("option", {value: v}, n)));
+    else e = el(f.long ? "textarea" : "input", {type: f.long ? null : f.type || "text", min: f.min, max: f.max, required: f.must});
+    if (f.value != null) e.value = f.value;
+    inputs[f.id] = e;
+    return el("label", {}, f.name, e);
+  });
+  const go = async ev => {
+    ev.preventDefault();
+    if (await send(Object.fromEntries(Object.entries(inputs).map(([k, e]) => [k, e.type === "number" ? Number(e.value) : e.value.trim()])))) box.close();
+  };
+  box.replaceChildren(el("form", {onsubmit: go}, el("h2", {}, title), body,
+    el("div", {cls: "acts"}, el("button", {cls: "main"}, button), el("button", {type: "button", onclick: () => box.close()}, "取消"))));
+  if (!box.open) box.showModal();
+}
+const why = (title, label, button, send) => form(title, [{id: "why", name: label, long: true, must: true}], button, v => send(v.why));
+
+function edit(t) {
+  const groups = [...S.departments.map(d => [d.id, d.title]), ["", "通用"]], small = !S.departments.length;
+  const roles = groups.flatMap(([id, name]) => S.roles.filter(r => r.dept === id && (r.id !== "worker" || small)).map(r => [r.id, name + " / " + r.name]));
+  form(t ? "修改 T" + t.num : "新建任务", [
+    {id: "title", name: "标题", must: true, value: t?.title}, {id: "role", name: "归哪个岗位", choose: roles, value: t?.role},
+    {id: "goal", name: "目标", long: true, value: t?.goal}, {id: "accept", name: "怎么算完成", long: true, value: t?.accept},
+    {id: "layer", name: "层次，0 最底层，9 最上层", type: "number", min: 0, max: 9, value: t?.layer ?? 5},
+    {id: "prio", name: "优先级，0 最急，3 最后", type: "number", min: 0, max: 3, value: t?.prio ?? 2},
+    ...(t ? [] : [{id: "needs", name: "前置任务编号，用空格隔开"}]),
+  ], t ? "保存" : "建立", v => {
+    const {needs, ...rest} = v;
+    return t ? act("edit", [t.num], rest) : act("add", [], {...rest, needs: needs ? needs.split(/[\s,，、]+/) : []});
+  });
+}
+
+async function open(num) {
+  let d;
+  try { d = await get("/api/task?num=" + num); } catch (e) { return toast(e.message); }
+  const t = d.task, box = $("#box"), s = t.status, b = (name, call, cls) => el("button", {onclick: call, cls}, name);
+  const ask = (name, title, label, fn, ...first) => b(name, () => why(title, label, name, v => act(fn, [t.num, ...first, v])));
+  const acts = [
+    s === "proposed" && b("采纳", async () => { if (await act("approve", [t.num])) open(t.num); }, "main"),
+    s === "review" && ask("验收通过", "验收 T" + num, "核对了什么、怎么核对的", "verdict", true),
+    s === "review" && ask("退回", "退回 T" + num, "哪条不成立、要改成什么样", "verdict", false),
+    s === "todo" && !task(num).waits.length && ask("插队", "先做 T" + num, "先做它的理由", "pick"),
+    ["proposed", "todo", "blocked", "paused"].includes(s) && b("修改", () => edit(t)),
+    ["proposed", "todo", "blocked", "paused"].includes(s) && b("合并", () => form("并入 T" + num, [{id: "o", name: "要并进来的任务编号，用空格隔开", must: true}, {id: "w", name: "理由", long: true, must: true}], "合并", v => act("merge", [t.num, v.o.split(/[\s,，、]+/), v.w]))),
+    ["proposed", "todo", "blocked"].includes(s) && ask("暂停", "暂停 T" + num, "原因", "pause"),
+    ["paused", "blocked"].includes(s) && ask("恢复", "恢复 T" + num, "可以恢复的理由", "resume"),
+    ["proposed", "todo", "blocked", "paused"].includes(s) && ask("关闭", "关闭 T" + num, "不做的原因", "close"),
+    ["done", "closed"].includes(s) && ask("重新打开", "重新打开 T" + num, "原因", "reopen"),
+    ["todo", "running"].includes(s) && b("复制派工消息", async () => { await navigator.clipboard.writeText(d.message); toast("已复制，发给这个岗位的对话"); }),
+    b("关掉", () => box.close()),
+  ];
+  const x = d.times, spent = [["排队", x.wait], ["制作", x.work], ["等验收", x.review], ["停着", x.stopped], ["机器操作", x.machine]].filter(p => p[1] >= 1).map(p => p[0] + " " + span(p[1])).join("　");
+  const link = list => list.map(n => el("button", {onclick: () => open(n)}, "T" + n + " " + task(n).title));
+  box.replaceChildren(el("h2", {}, "T" + num + " " + t.title), el("p", {cls: "soft"}, [S.names[s], role(t.role).name, "层次 " + t.layer + (S.layers[t.layer] ? " " + S.layers[t.layer] : ""), "P" + t.prio].join("　")),
+    t.reason && el("p", {}, "要注意：" + t.reason),
+    el("h3", {}, "目标"), el("pre", {}, t.goal || "没写"), el("h3", {}, "怎么算完成"), el("pre", {}, t.accept || "没写，领取前要补"),
+    ...(d.needs.length ? [el("h3", {}, "前置"), el("div", {cls: "tools"}, link(d.needs))] : []),
+    ...(d.unlocks.length ? [el("h3", {}, "等着它的"), el("div", {cls: "tools"}, link(d.unlocks))] : []),
+    spent && el("h3", {}, "耗时"), spent && el("p", {}, spent + (x.returned ? "　退回 " + x.returned + " 次" : "")),
+    ...(d.notes.length ? [el("h3", {}, "记录"), ...d.notes.slice().reverse().map(n => el("div", {cls: "row"}, el("span", {cls: "tag"}, day(n.at)), el("pre", {cls: "grow"}, n.who + " " + n.kind + "\n" + n.body)))] : []),
+    el("div", {cls: "acts"}, acts));
+  if (!box.open) box.showModal();
+}
+
+function question(q) {
+  const options = JSON.parse(q.options);
+  return el("div", {cls: "row"}, el("div", {cls: "grow"}, el("b", {}, q.question), q.why && el("p", {cls: "soft"}, q.why),
+    el("div", {cls: "acts"}, options.map(o => el("button", {onclick: () => act("answer", [q.num, o])}, o)),
+      el("button", {onclick: () => why(q.question, "你的答复", "答复", v => act("answer", [q.num, v]))}, options.length ? "写别的" : "答复"))));
+}
+
+const pages = {
+  home() {
+    const a = S.advice, t = a.task && task(a.task), mine = S.asks.filter(q => q.target === "user"), st = S.stats;
+    const wait = S.tasks.filter(x => x.status === "todo" && x.waits.length).map(x => x.num);
+    const next = [...S.queue, ...wait].filter(n => n !== a.task).slice(0, 6), counted = S.tasks.filter(x => x.status !== "closed" && x.status !== "proposed");
+    const layers = [...new Set(counted.map(x => x.layer))].sort();
+    return [
+      mine.length && card("等你决定", mine.map(question)),
+      el("section", {cls: "now"}, el("div", {cls: "soft"}, a.note), t && el("div", {cls: "big"}, t.title),
+        t && el("p", {cls: "soft"}, role(t.role).name + (t.status === "running" ? "，已做 " + span(Date.now() / 1000 - t.started) : "")), t && el("button", {onclick: () => open(t.num)}, "看任务单")),
+      el("div", {cls: "two"},
+        card("接下来", next.length ? next.map(n => row(task(n))) : none("后面没有任务了")),
+        card("进度", layers.length ? layers.map(l => {
+          const all = counted.filter(x => x.layer === l), done = all.filter(x => x.status === "done").length, i = el("i");
+          i.style.width = done / all.length * 100 + "%";
+          return el("div", {cls: "row"}, el("span", {cls: "tag layer"}, l + " " + (S.layers[l] || "层")), el("div", {cls: "bar"}, i), el("span", {cls: "tag"}, done + " / " + all.length));
+        }) : none("还没有任务"),
+        el("p", {cls: "soft small"}, st.days == null ? "完成 5 项后开始估算剩余时间" : `最近每天完成 ${st.per_day} 项，已列出的任务还要约 ${st.days} 天`))),
+      S.asks.length > mine.length && card("等负责人答复", S.asks.filter(q => q.target === "lead").map(question)),
+    ];
+  },
+  tasks() {
+    const open = ["proposed", "todo", "running", "review", "blocked", "paused"];
+    const pick = (key, options) => el("select", {"aria-label": key === "status" ? "状态" : "部门", value: "", onchange: e => { filter[key] = e.target.value; draw(); }}, options.map(([v, n]) => el("option", {value: v, selected: filter[key] === v}, n)));
+    const q = filter.q.toLowerCase();
+    const rows = S.tasks.filter(t => (filter.status === "open" ? open.includes(t.status) : !filter.status || t.status === filter.status) && (!filter.dept || role(t.role).dept === filter.dept || t.role === filter.dept) && (!q || (t.title + t.goal + t.accept).toLowerCase().includes(q)));
+    return [card("任务", el("div", {cls: "tools"},
+      el("input", {id: "q", placeholder: "搜索", "aria-label": "搜索任务", value: filter.q, oninput: e => { filter.q = e.target.value; draw(); $("#q").focus(); }}),
+      pick("status", [["open", "未完成"], ["", "全部"], ...Object.entries(S.names)]), pick("dept", [["", "全部部门"], ...S.departments.map(d => [d.id, d.title])])),
+      rows.length ? rows.map(row) : none("没有符合的任务"))];
+  },
+  roles() {
+    return [["", "通用"], ...S.departments.map(d => [d.id, d.title])].map(([id, name]) => {
+      const list = S.roles.filter(r => r.dept === id);
+      return list.length && card(name, list.map(r => {
+        const own = S.tasks.filter(t => t.role === r.id), left = own.filter(t => !["done", "closed"].includes(t.status)).length;
+        return el("div", {cls: "row"}, el("span", {cls: "grow"}, r.name + (r.review ? "（可验收）" : "")), el("span", {cls: "tag"}, r.id), el("span", {cls: "tag"}, left ? "还有 " + left + " 项" : own.length ? "都做完了" : "没有任务"));
+      }));
+    });
+  },
+  time() {
+    const names = {proposed: "待定", trying: "试行中", kept: "已采用", dropped: "未采用"}, r = S.retro;
+    return [card("机器操作耗时", S.ops.length ? el("div", {cls: "wrap"}, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "操作"), ["次数", "一般用时", "总用时", "失败"].map(h => el("th", {cls: "n"}, h)))),
+      el("tbody", {}, S.ops.map(o => el("tr", {}, el("td", {}, o.title, o.slower && el("div", {cls: "review small"}, "最近一次变慢，用了 " + span(o.slower[0])), o.limit && o.median > o.limit && el("div", {cls: "blocked small"}, "超过上限 " + span(o.limit))),
+        [o.n, o.median ? span(o.median) : "", span(o.total), o.failed || ""].map(v => el("td", {cls: "n"}, String(v))))))) ) : none("还没有计时。岗位用 run 命令跑慢操作时会自动记录")),
+      card("改进", el("div", {cls: "tools"}, el("button", {onclick: () => form("提一条改进", [{id: "title", name: "哪里慢或哪里不对，建议怎么改", long: true, must: true}, {id: "kind", name: "类别", choose: [["flow", "流程"], ["tool", "工具"], ["prompt", "提示词"]]}], "提交", v => act("suggest", [v.title, v.kind]))}, "提一条")),
+        S.improves.length ? S.improves.map(i => el("div", {cls: "row"}, el("span", {cls: "grow"}, i.title, i.result && el("div", {cls: "soft small"}, i.result)), i.before && i.after ? el("span", {cls: "tag"}, span(i.before) + " 变为 " + span(i.after)) : null, el("span", {cls: "tag " + i.status}, names[i.status]))) : none("还没有"),
+        el("p", {cls: "soft small"}, r.every > 0 ? `上次复盘后完成了 ${r.since} 项，每 ${r.every} 项由负责人复盘一次` : "没有开启定期复盘"))];
+  },
+  facts: () => [card("经验", S.facts.length ? S.facts.map(f => el("div", {cls: "row"}, el("div", {cls: "grow"}, el("b", {}, f.title), f.level === "lead" && el("span", {cls: "tag review"}, " 待核"), el("pre", {}, f.body),
+    el("div", {cls: "soft small"}, [f.key, f.bounds && "适用：" + f.bounds, f.evidence && "依据：" + f.evidence].filter(Boolean).join("　"))))) : none("还没有记录"))],
+};
+
+function draw() {
+  $("#project").textContent = S.project; document.title = S.project + " 任务看板";
+  $("#tabs").replaceChildren(...Object.entries(TABS).map(([id, name]) => el("button", {"aria-current": id === tab && "page", onclick: () => { tab = id; location.hash = id; draw(); }}, name)));
+  const at = document.activeElement?.id === "q" ? $("#q").selectionStart : null;
+  $("#page").replaceChildren(...pages[tab]().flat().filter(Boolean));
+  if (at != null && $("#q")) { $("#q").focus(); $("#q").setSelectionRange(at, at); }
+}
+async function load(force) {
+  try {
+    const next = await get("/api/state"), text = JSON.stringify(next);
+    if (force || text !== last) { S = {layers: [], ...next}; last = text; draw(); }
+  } catch (e) { if (force) toast("看板没有响应，确认它还开着"); }
+}
+$("#new").addEventListener("click", () => S && edit());
+$("#box").addEventListener("click", e => { if (e.target === $("#box") && !$("#box").querySelector("form")) $("#box").close(); });
+load(true);
+setInterval(() => document.hidden || load(), 5000);

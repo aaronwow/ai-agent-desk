@@ -1,0 +1,32 @@
+{
+  "id": "game",
+  "title": "游戏开发",
+  "lead": "producer.md",
+  "plan": "plan.json",
+  "layers": ["方向", "底座", "最小闭环", "核心玩法", "第二条玩法线", "样板", "铺量", "完整体验", "稳定", "上线"],
+  "departments": [
+    {"id": "design", "title": "策划组", "doc": "departments/design.md"},
+    {"id": "engineering", "title": "程序组", "doc": "departments/engineering.md"},
+    {"id": "environment", "title": "场景组", "doc": "departments/environment.md"},
+    {"id": "art", "title": "美术组", "doc": "departments/art.md"},
+    {"id": "techart", "title": "技术美术组", "doc": "departments/techart.md"},
+    {"id": "audio", "title": "音频组", "doc": "departments/audio.md"},
+    {"id": "qa", "title": "质量组", "doc": "departments/qa.md"}
+  ],
+  "operations": [
+    {"id": "build-server", "title": "编译服务端"},
+    {"id": "build-client", "title": "编译客户端"},
+    {"id": "test-server", "title": "服务端测试"},
+    {"id": "test-client", "title": "客户端测试"},
+    {"id": "e2e", "title": "两端联测"},
+    {"id": "gen-data", "title": "生成数据表"},
+    {"id": "editor-open", "title": "打开编辑器和世界"},
+    {"id": "import-assets", "title": "批量导入资产"},
+    {"id": "place-world", "title": "批量摆放"},
+    {"id": "shader-compile", "title": "编译着色器"},
+    {"id": "save-verify", "title": "保存后读回核对"},
+    {"id": "package", "title": "打包"},
+    {"id": "bake", "title": "烘焙和生成分级模型"},
+    {"id": "perf-run", "title": "性能测量"}
+  ]
+}
