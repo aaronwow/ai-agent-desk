@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -150,7 +151,7 @@ func (p *P) conf(change func(c *Config)) {
 	c.save(p.path(".desk"))
 }
 
-var report4 = []string{"--did", "改了 a", "--checked", "看过文件", "--untested", "无", "--slow", "无"}
+var report4 = []string{"--did", "改了 a", "--checked", "看过文件", "--untested", "无", "--slow", "无", "--learned", "无"}
 
 // ---- 安装 ----
 
@@ -469,7 +470,8 @@ func TestFactsDoctorBackup(t *testing.T) {
 	p := setup(t)
 	p.no("evidence", "lead", "learn build/cache 缓存 可以复用")
 	p.yes("lead", "learn build/cache 缓存 可以复用 --evidence 量过两次")
-	p.yes("lead", "learn build/cache 缓存 换版本后不能复用 --evidence 量过三次")
+	p.no("--update", "lead", "learn build/cache 缓存 换版本后不能复用 --evidence 量过三次")
+	p.yes("lead", "learn build/cache 缓存 换版本后不能复用 --evidence 量过三次 --update")
 	out := p.yes("", "recall 缓存")
 	p.has(out, "换版本后")
 	p.hasNot(out, "可以复用")
@@ -558,7 +560,7 @@ func TestRetro(t *testing.T) {
 	p.conf(func(c *Config) { c.RetroEvery = 1 })
 	p.job("甲", "src")
 	p.yes("worker", "take")
-	p.yes("worker", "finish 1 --did 做了 --checked 看了 --untested 无 --slow 等编译等了两次")
+	p.yes("worker", "finish 1 --did 做了 --checked 看了 --untested 无 --slow 等编译等了两次 --learned 无")
 	p.has(p.yes("lead", "accept 1 逐条看过，都成立"), "该复盘了")
 	p.has(p.yes("lead", "retro"), "等编译等了两次")
 	p.no("负责人决定", "worker", "retro --done 编译占大头，先改它")
@@ -652,6 +654,92 @@ func TestDocs(t *testing.T) {
 		}
 		return nil
 	}))
+}
+
+// 经验写给谁，谁才看到。别的对话记下的，下次运行命令时提醒一次。
+func TestKnowledgeReachesTheRightRole(t *testing.T) {
+	p := setup(t, "game")
+	p.yes("eng-ui", "start")
+	p.yes("eng-ai", "start")
+	p.no("没有 nobody", "eng-server-core", "learn net/tick 步长 每秒20步 --evidence 读过代码 --for nobody")
+	p.has(p.yes("eng-server-core", "learn net/tick 步长 每秒20步 --evidence 读过代码 --for eng-ui eng-server-core"), "K1")
+	p.has(p.yes("eng-ui", "next"), "每秒20步")
+	p.hasNot(p.yes("eng-ui", "next"), "每秒20步") // 只提醒一次
+	p.hasNot(p.yes("eng-ai", "next"), "每秒20步")
+	p.has(p.yes("eng-ui/2", "start"), "每秒20步") // 新开的对话从头看到
+	p.hasNot(p.yes("eng-ai", "start"), "每秒20步")
+	p.yes("lead", "learn rule/unit 单位 一律用厘米 --evidence 用户定的")
+	p.has(p.yes("eng-ai", "next"), "一律用厘米") // 负责人记的默认给所有人
+	p.yes("eng-server-core", "learn dept/log 日志 用编号 --evidence 约定 --for engineering")
+	p.has(p.yes("eng-ai", "next"), "用编号")
+	p.hasNot(p.yes("design-combat", "start"), "用编号")
+	p.yes("eng-ai", "learn ai/sense 感知 半径写在表里 --evidence 读过表 --for design-combat")
+	p.has(p.yes("eng-ai/2", "start"), "半径写在表里") // 自己岗位总会带上
+
+	// 更新沿用原来写给谁，作废也会通知
+	p.has(p.yes("eng-server-core", "learn net/tick 步长 每秒30步 --evidence 又读了 --update"), "eng-ui")
+	p.has(p.yes("eng-ui", "next"), "每秒30步")
+	p.has(p.yes("", "recall K1"), "每秒30步") // 旧编号指到最新的
+	p.yes("eng-server-core", "recheck net/tick", "已经改成可变步长", "--drop")
+	p.has(p.yes("eng-ui", "next"), "作废：步长")
+	p.hasNot(p.yes("eng-ui/2", "start"), "每秒30步")
+	p.no("没有 net/tick", "eng-ui", "recheck net/tick 代码里还在用")
+
+	// 手册改了，开着的对话会知道
+	p.put(".desk/notes/eng-ui.md", "按钮统一用一种\n")
+	p.has(p.yes("eng-ui", "next"), "notes/eng-ui.md")
+	p.hasNot(p.yes("eng-ui", "next"), "notes/eng-ui.md")
+	p.hasNot(p.yes("eng-ai", "next"), "手册有更新")
+}
+
+// 文件后来被别的任务改过，相关经验要标出来。交付时要说学到什么，验收的人看得到。
+func TestKnowledgeFollowsTheWork(t *testing.T) {
+	p := setup(t)
+	for _, f := range []string{"src/a.txt", "src/b.txt", "src/a.txt"} {
+		p.yes("lead", "add 写文件 --role worker --goal g --accept a --scope "+f)
+	}
+	p.yes("worker", "take T1")
+	p.yes("worker", "learn a/format 格式 每行一个数 --evidence 看过文件 --files src/a.txt")
+	p.put("src/a.txt", "2\n")
+	p.no("learned", "worker", "finish 1", report4[:8]...)
+	p.no("没有 K9", "worker", "finish 1", append(slices.Clone(report4[:8]), "--learned", "K9")...)
+	p.yes("worker", "finish 1", append(slices.Clone(report4[:8]), "--learned", "K1")...)
+	p.has(p.yes("", "show 1"), "每行一个数")
+	p.has(p.yes("worker/2", "start"), "T1 还没验收")
+	p.yes("lead", "accept 1", "逐条看过，成立")
+	p.hasNot(p.yes("worker/2", "start"), "还没验收")
+
+	p.hasNot(p.yes("worker/2", "take T2"), "有关的经验")
+	p.put("src/b.txt", "3\n")
+	p.hasNot(p.yes("worker/2", "finish 2", report4...), "你刚改过")
+	p.hasNot(p.yes("", "recall 格式"), "先核对") // 改的是别的文件
+	p.has(p.yes("worker/3", "take T3"), "有关的经验")
+	p.put("src/a.txt", "4\n")
+	p.has(p.yes("worker/3", "finish 3", report4...), "你刚改过")
+	p.has(p.yes("", "recall 格式"), "T3 改过相关文件")
+	p.has(p.yes("lead", "retro"), "可能过时")
+	p.yes("worker/3", "recheck K1", "打开文件看过，还是每行一个数")
+	p.hasNot(p.yes("", "recall 格式"), "先核对")
+	p.hasNot(p.yes("lead", "retro"), "可能过时")
+}
+
+// 旧版建的数据，新程序打开时自动升级，记录不丢。
+func TestOldDataIsUpgraded(t *testing.T) {
+	p := setup(t)
+	path := p.path(".desk/data/desk.sqlite3")
+	os.Remove(path)
+	db, err := openDB(path)
+	must(err)
+	_, err = db.Exec(schema + "insert into fact(key,title,body,level,who,at) values('old/one','旧经验','还在','confirmed','lead',1);pragma user_version=1")
+	must(err)
+	db.Close()
+	p.has(p.yes("worker", "start"), "旧经验：还在")
+	db, err = openDB(path)
+	must(err)
+	_, err = db.Exec("pragma user_version=99")
+	must(err)
+	db.Close()
+	p.no("太旧", "", "next")
 }
 
 func TestHotRules(t *testing.T) {

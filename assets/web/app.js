@@ -127,6 +127,9 @@ function question(q) {
 
 const mine = () => S.asks.filter(q => q.target === "user");
 
+const serves = (f, id) => !f.roles.length || f.roles.includes("all") || f.roles.includes(id) || !!role(id).dept && f.roles.includes(role(id).dept);
+const whom = id => id === "all" ? "所有人" : S.departments.find(d => d.id === id)?.title || role(id).name;
+
 const pages = {
   home() {
     if (!S.tasks.length) return [mine().length && card("等你决定", mine().map(question)), card("刚装好，还没有任务",
@@ -164,11 +167,12 @@ const pages = {
       rows.length ? rows.map(row) : none("没有符合的任务"))];
   },
   roles() {
+    const know = id => { const n = S.facts.filter(f => serves(f, id)).length; return n ? el("button", {cls: "small", onclick: () => { filter.know = id; tab = "facts"; location.hash = tab; draw(); }}, "经验 " + n + " 条") : null; };
     return [["", "通用"], ...S.departments.map(d => [d.id, d.title])].map(([id, name]) => {
       const list = S.roles.filter(r => r.dept === id);
       return list.length && card(name, list.map(r => {
         const own = S.tasks.filter(t => t.role === r.id), left = own.filter(t => !["done", "closed"].includes(t.status)).length;
-        return el("div", {cls: "row"}, el("span", {cls: "grow"}, r.name + (r.review ? "（可验收）" : "")), el("span", {cls: "tag"}, r.id), el("span", {cls: "tag"}, left ? "还有 " + left + " 项" : own.length ? "都做完了" : "没有任务"));
+        return el("div", {cls: "row"}, el("span", {cls: "grow"}, r.name + (r.review ? "（可验收）" : "")), el("span", {cls: "tag"}, r.id), know(r.id), el("span", {cls: "tag"}, left ? "还有 " + left + " 项" : own.length ? "都做完了" : "没有任务"));
       }));
     });
   },
@@ -181,8 +185,14 @@ const pages = {
         S.improves.length ? S.improves.map(i => el("div", {cls: "row"}, el("span", {cls: "grow"}, i.title, i.result && el("div", {cls: "soft small"}, i.result)), i.before && i.after ? el("span", {cls: "tag"}, span(i.before) + " 变为 " + span(i.after)) : null, el("span", {cls: "tag " + i.status}, names[i.status]))) : none("还没有"),
         el("p", {cls: "soft small"}, r.every > 0 ? `上次复盘后完成了 ${r.since} 项，每 ${r.every} 项由负责人复盘一次` : "没有开启定期复盘"))];
   },
-  facts: () => [card("经验", S.facts.length ? S.facts.map(f => el("div", {cls: "row"}, el("div", {cls: "grow"}, el("b", {}, f.title), f.level === "lead" && el("span", {cls: "tag review"}, " 待核"), el("pre", {}, f.body),
-    el("div", {cls: "soft small"}, [f.key, f.bounds && "适用：" + f.bounds, f.evidence && "依据：" + f.evidence].filter(Boolean).join("　"))))) : none("还没有记录"))],
+  facts() {
+    const list = S.facts.filter(f => !filter.know || serves(f, filter.know)), some = S.roles.filter(r => S.facts.some(f => serves(f, r.id)));
+    return [card("经验", el("p", {cls: "soft small"}, "各岗位在这个项目里学到的。开工和领任务时，系统会给用得上的岗位看"),
+      S.facts.length ? el("div", {cls: "tools"}, el("select", {"aria-label": "岗位", onchange: e => { filter.know = e.target.value; draw(); }}, [["", "全部岗位"], ...some.map(r => [r.id, r.name])].map(([v, n]) => el("option", {value: v, selected: (filter.know || "") === v}, n)))) : null,
+      list.length ? list.map(f => el("div", {cls: "row"}, el("div", {cls: "grow"}, el("b", {}, f.title),
+        f.level === "lead" && el("span", {cls: "tag review"}, " 待核"), f.pending > 0 && el("span", {cls: "tag review"}, " T" + f.pending + " 还没验收"), f.stale > 0 && el("span", {cls: "tag blocked"}, " 可能过时，T" + f.stale + " 改过相关文件"),
+        el("pre", {}, f.body), el("div", {cls: "soft small"}, ["K" + f.num, "写给：" + (f.roles.length ? f.roles.map(whom).join("、") : "所有人"), f.bounds && "适用：" + f.bounds, f.evidence && "依据：" + f.evidence, day(f.at)].filter(Boolean).join("　"))))) : none("还没有记录"))];
+  },
 };
 
 function draw() {

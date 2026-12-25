@@ -28,7 +28,7 @@ type Task struct {
 
 type Result struct {
 	Did, Checked, Untested, Slow, OutsideWhy string
-	Files, Outside, Shared                   []string
+	Files, Outside, Shared, Learned          []string
 	Waived                                   []Hit
 	Runs                                     []Ran
 }
@@ -713,11 +713,12 @@ func (d *Desk) halfway(key, kind, why, then string) {
 	})
 }
 
-func (d *Desk) finish(key string, r Result, listed []string) Result {
+func (d *Desk) finish(key string, r Result, learned string, listed []string) Result {
 	t := d.holding(key)
 	d.here(t)
 	r.Did, r.Checked = need(r.Did, "做了什么", 2), need(r.Checked, "核对了什么、结果如何", 2)
 	r.Untested, r.Slow = need(r.Untested, "哪些没测，都测了就写“无”", 1), need(r.Slow, "慢在哪、卡在哪、建议怎么改，没有就写“无”", 1)
+	r.Learned = d.learned(learned)
 	files, ok := d.touched(t)
 	if !ok {
 		if len(listed) == 0 {
@@ -869,41 +870,4 @@ func (d *Desk) escalate(key, why string) {
 		d.exec("update ask set target='user',why=? where num=?", why, q.int("num"))
 		d.log("escalate", q.int("task"), map[string]any{"ask": q.int("num")})
 	})
-}
-
-func (d *Desk) learn(key, title, body, bounds, evidence, level, task string) {
-	d.named()
-	if level == "" {
-		level = "confirmed"
-	}
-	if !slices.Contains([]string{"confirmed", "lead", "withdrawn"}, level) {
-		halt("--level 是 confirmed（已核实）、lead（线索）或 withdrawn（撤回）")
-	}
-	if level == "confirmed" && strings.TrimSpace(evidence) == "" {
-		halt("已核实的经验要写 --evidence。还没核实就用 --level lead")
-	}
-	d.write(func() {
-		var t any
-		if task != "" {
-			t = d.task(task).Num
-		}
-		d.exec("insert into fact(key,title,body,bounds,evidence,level,who,task,at) values(?,?,?,?,?,?,?,?,?)",
-			strings.ToLower(strings.Trim(need(key, "关键词", 2), "/")), need(title, "标题", 2), need(body, "内容", 2), bounds, evidence, level, d.who, t, now())
-		d.log("learn", 0, map[string]any{"key": key})
-	})
-}
-
-// recall 每个关键词只取最新一条，撤回的不列。
-func (d *Desk) recall(query string) []Row {
-	out := []Row{}
-	for _, r := range d.rows("select * from fact where num in(select max(num) from fact group by key) and level<>'withdrawn' order by num desc") {
-		text, hit := strings.ToLower(r.str("key")+" "+r.str("title")+" "+r.str("body")+" "+r.str("bounds")), true
-		for _, w := range strings.Fields(strings.ToLower(query)) {
-			hit = hit && strings.Contains(text, w)
-		}
-		if hit {
-			out = append(out, r)
-		}
-	}
-	return out
 }

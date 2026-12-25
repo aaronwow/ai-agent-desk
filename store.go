@@ -93,6 +93,14 @@ type Desk struct {
 	skills     []Skill
 }
 
+// steps 是数据结构的每一版，只往后加，不改已有的。
+var steps = []string{schema, `
+alter table fact add column roles text not null default '[]';
+alter table fact add column files text not null default '[]';
+alter table fact add column general integer not null default 0;
+create table seen(who text primary key, num integer not null, books text not null default '{}');
+`}
+
 const schema = `
 create table task(
   num integer primary key autoincrement, title text not null, goal text not null default '', accept text not null default '',
@@ -207,11 +215,14 @@ func open(who string) *Desk {
 	db, err := openDB(filepath.Join(home, "data", "desk.sqlite3"))
 	must(err)
 	d.db = db
-	if d.version() == 0 {
+	if d.version() > len(steps) {
+		halt("任务数据是更新的程序建的，这个 desk 太旧。用新版 desk 再运行一次 init")
+	}
+	if d.version() < len(steps) {
 		d.write(func() {
-			if d.version() == 0 {
-				d.exec(schema)
-				d.exec("pragma user_version=1")
+			for v := d.version(); v < len(steps); v++ {
+				d.exec(steps[v])
+				d.exec(fmt.Sprintf("pragma user_version=%d", v+1))
 			}
 		})
 	}

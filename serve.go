@@ -33,6 +33,10 @@ func (d *Desk) state() Row {
 		}
 		t["waits"], t["held"] = waits, held[n]
 	}
+	facts := []Row{}
+	for _, f := range d.facts(false) {
+		facts = append(facts, f.row())
+	}
 	roles, ready, skills := []Role{}, []int{}, []Row{}
 	for _, id := range d.order {
 		roles = append(roles, d.roles[id])
@@ -44,7 +48,7 @@ func (d *Desk) state() Row {
 		skills = append(skills, Row{"name": s.Name, "about": s.About, "path": d.rel(s.Dir)})
 	}
 	return Row{"project": filepath.Base(filepath.Dir(d.home)), "names": names, "layers": d.layers(), "roles": roles, "departments": append([]Dept{}, d.departments()...), "skills": skills,
-		"tasks": tasks, "ready": ready, "asks": d.asks("", 0), "facts": d.recall(""), "stats": d.stats(), "ops": d.ops(0), "improves": d.improves(true),
+		"tasks": tasks, "ready": ready, "asks": d.asks("", 0), "facts": facts, "stats": d.stats(), "ops": d.ops(0), "improves": d.improves(true),
 		"retro": Row{"since": d.sinceRetro(), "every": d.conf.RetroEvery, "due": d.retroDue()}}
 }
 

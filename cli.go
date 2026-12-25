@@ -133,7 +133,7 @@ func (c Command) help() string {
 
 var hints = map[string]string{"role": "岗位", "layer": "0至9，0最底层", "prio": "0至3，0最急", "goal": "目标", "accept": "怎么算完成", "needs": "T1", "scope": "文件或文件夹", "file": "JSON文件",
 	"title": "标题", "add": "任务编号或路径", "drop": "任务编号或路径", "why": "理由", "did": "做了什么", "checked": "核对了什么和结果", "untested": "哪些没测，没有写无", "slow": "慢在哪，没有写无", "outside": "范围外改动的说明",
-	"files": "改过的文件", "then": "下一步", "options": "可选答案", "task": "T1", "bounds": "适用范围", "evidence": "依据", "level": "confirmed|lead|withdrawn", "new": "这个操作是什么", "seconds": "秒数",
+	"files": "有关的文件", "then": "下一步", "options": "可选答案", "task": "T1", "bounds": "适用范围", "evidence": "依据", "level": "confirmed|lead", "for": "用得上的岗位、部门或 all", "learned": "经验编号，没有写无", "new": "这个操作是什么", "seconds": "秒数",
 	"kind": "flow|tool|prompt", "op": "操作名", "done": "结论", "port": "端口", "status": "状态", "dept": "部门", "q": "搜索文字"}
 
 func parse(argv []string) (Command, Args) {
@@ -260,6 +260,13 @@ func or(s, empty string) string {
 
 // handbooks 是这个岗位要读的手册。
 func (d *Desk) handbooks(id string) (out []string) {
+	for _, p := range d.bookPaths(id) {
+		out = append(out, d.show(p))
+	}
+	return
+}
+
+func (d *Desk) bookPaths(id string) (out []string) {
 	r := d.roles[id]
 	switch id {
 	case "lead":
@@ -284,9 +291,6 @@ func (d *Desk) handbooks(id string) (out []string) {
 		if p := filepath.Join(d.home, "notes", n+".md"); exists(p) {
 			out = append(out, p)
 		}
-	}
-	for i := range out {
-		out[i] = d.show(out[i])
 	}
 	return
 }
@@ -352,6 +356,11 @@ func (d *Desk) brief(t Task, full bool) string {
 	if _, ok := d.roles[t.Role]; ok && t.Role != "lead" {
 		out = append(out, "", "手册："+strings.Join(d.handbooks(t.Role), "、"))
 	}
+	if t.Status != "done" && t.Status != "closed" {
+		if l := d.near(t); len(l) > 0 {
+			out = append(append(out, "", "有关的经验，动手前先看"), factLines(l, 10)...)
+		}
+	}
 	if l := d.notes(t.Num); len(l) > 0 {
 		head, from := "记录", 0
 		if !full && len(l) > 6 {
@@ -373,6 +382,11 @@ func (d *Desk) brief(t Task, full bool) string {
 			out = append(out, "公用文件也有变化，没写进范围，提交前看清是谁改的："+strings.Join(r.Shared, "、"))
 		}
 		out = append(out, "耗时："+d.spent(t.Num), "慢在哪："+r.Slow)
+		for _, f := range d.facts(false) {
+			if f.Task == t.Num || slices.Contains(r.Learned, fmt.Sprintf("K%d", f.Num)) {
+				out = append(out, "记下的经验 "+f.full())
+			}
+		}
 		for _, w := range r.Waived {
 			out = append(out, fmt.Sprintf("规则例外 %s:%d %s", w.Path, w.Line, w.Why))
 		}
@@ -549,6 +563,10 @@ func (d *Desk) begin() string {
 			out = append(out, fmt.Sprintf("  用得上再读：%s　%s", doc, s.About))
 		}
 	}
+	if l := d.knows(d.role); len(l) > 0 {
+		out = append(append(out, "", "这个岗位在本项目积累的经验，跟手册一起读"), factLines(l, showFacts)...)
+	}
+	d.seen(d.lastFact(), d.bookSums())
 	if d.role == "lead" {
 		return strings.Join(append(out, "", d.summary(), "", d.overview()), "\n")
 	}
@@ -643,7 +661,8 @@ func (d *Desk) retroText() string {
 		}
 	}
 	q := d.rows("select count(*) n,coalesce(sum(target='user'),0) u from ask where at>?", from)[0]
-	out = append(out, "", fmt.Sprintf("提问 %d 个，其中问用户 %d 个", q.int("n"), q.int("u")), "", "待处理的改进")
+	out = append(out, "", fmt.Sprintf("提问 %d 个，其中问用户 %d 个", q.int("n"), q.int("u")), "", "岗位经验")
+	out = append(append(out, d.tidy(from)...), "", "待处理的改进")
 	l := d.improves(false)
 	for _, i := range l {
 		out = append(out, d.improveLine(i))
@@ -881,11 +900,14 @@ func init() {
 			}
 			return strings.Join(out, "\n")
 		}},
-		{"finish", "交付", 1, 1, "T1", "did* checked* untested* slow* outside files+", func(d *Desk, a Args) string {
-			r := d.finish(a.at(0), Result{Did: a.str("did"), Checked: a.str("checked"), Untested: a.str("untested"), Slow: a.str("slow"), OutsideWhy: a.str("outside")}, a.list("files"))
+		{"finish", "交付", 1, 1, "T1", "did* checked* untested* slow* learned* outside files+", func(d *Desk, a Args) string {
+			r := d.finish(a.at(0), Result{Did: a.str("did"), Checked: a.str("checked"), Untested: a.str("untested"), Slow: a.str("slow"), OutsideWhy: a.str("outside")}, a.str("learned"), a.list("files"))
 			out := fmt.Sprintf("已交付，等验收。改了 %d 个文件\n耗时：%s", len(r.Files), d.spent(number(a.at(0), "T")))
 			if len(r.Waived) > 0 {
 				out += fmt.Sprintf("\n规则例外 %d 处，验收时会核对", len(r.Waived))
+			}
+			if l := d.touchedBy(number(a.at(0), "T"), r.Files); len(l) > 0 {
+				out += "\n\n这些经验说的文件你刚改过，现在就核对，你最清楚变了什么。还成立用 recheck，变了用 learn --update\n" + strings.Join(factLines(l, 10), "\n")
 			}
 			return out + "\n验收由负责人安排"
 		}},
@@ -906,21 +928,23 @@ func init() {
 			return "已答复"
 		}},
 		{"escalate", "转给用户决定", 2, 2, "Q1 理由", "", func(d *Desk, a Args) string { d.escalate(a.at(0), words2(a.at(1))); return "已转给用户" }},
-		{"learn", "记一条以后还用得上的经验", 3, 3, "关键词 标题 内容", "bounds evidence level task", func(d *Desk, a Args) string {
-			d.learn(a.at(0), a.at(1), words2(a.at(2)), a.str("bounds"), a.str("evidence"), a.raw("level"), a.raw("task"))
-			return "已记下"
+		{"learn", "记一条以后还用得上的经验", 3, 3, "关键词 标题 内容", "for+ evidence files+ bounds level task general! update!", func(d *Desk, a Args) string {
+			n := d.learn(Lesson{Key: a.at(0), Title: a.at(1), Body: words2(a.at(2)), Bounds: a.str("bounds"), Evidence: a.str("evidence"), Level: a.raw("level"), Task: a.raw("task"),
+				Roles: a.list("for"), Files: a.list("files"), General: a.has("general"), Update: a.has("update")})
+			f, _ := d.fact(fmt.Sprintf("K%d", n))
+			return fmt.Sprintf("已记下 K%d，写给 %s，他们下次运行命令时会看到", n, strings.Join(f.Roles, "、"))
 		}},
-		{"recall", "查经验", 0, 99, "关键词 …", "", func(d *Desk, a Args) string {
+		{"recheck", "重新核对一条经验，不成立就作废", 2, 2, "K3 怎么核对的", "drop!", func(d *Desk, a Args) string {
+			f := d.recheck(a.at(0), words2(a.at(1)), a.has("drop"))
+			if f.Level == "withdrawn" {
+				return "已作废：" + f.Title
+			}
+			return fmt.Sprintf("已更新为 K%d：%s", f.Num, f.Title)
+		}},
+		{"recall", "查经验", 0, 99, "关键词或 K3 …", "", func(d *Desk, a Args) string {
 			rows, out := d.recall(strings.Join(a.pos, " ")), []string{}
-			for _, r := range rows[:min(len(rows), 30)] {
-				line := r.str("key") + map[bool]string{true: "（待核）"}[r.str("level") == "lead"] + "  " + r.str("title") + "\n    " + r.str("body")
-				if s := r.str("bounds"); s != "" {
-					line += "\n    适用范围：" + s
-				}
-				if s := r.str("evidence"); s != "" {
-					line += "\n    依据：" + s
-				}
-				out = append(out, line)
+			for _, f := range rows[:min(len(rows), 30)] {
+				out = append(out, f.full())
 			}
 			if len(rows) > 30 {
 				out = append(out, fmt.Sprintf("共 %d 条，加关键词缩小", len(rows)))
@@ -1047,6 +1071,9 @@ func main() {
 	d := open(a.who)
 	defer d.db.Close()
 	if out := c.call(d, a); out != "" {
+		fmt.Println(out)
+	}
+	if out := d.news(); out != "" {
 		fmt.Println(out)
 	}
 }
