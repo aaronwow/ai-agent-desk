@@ -126,6 +126,8 @@ class Flow(Base):
         self.no("scope", "1", "--add", "src", who="worker", has="为什么")
         self.desk("scope", "1", "--add", "src", "--why", "就是改它", who="worker")
         self.done()
+        self.assertIn("不归你", self.desk("next", who="worker"))
+        self.assertNotIn("不归你", self.desk("next", who="reviewer"))
         self.no("accept", "1", "我自己看过了没问题", who="worker", has="不能验收自己")
         self.desk("return", "1", "数字应该是 3，现在是 2", who="reviewer")
         self.job("乙", "worker", "--layer", "0")
@@ -312,6 +314,7 @@ class Game(Base):
         self.assertIn("departments/design.md", self.desk("start", who="design-systems"))
         self.assertIn("producer.md", self.desk("start"))
         self.assertIn("没轮到你", self.desk("start", who="env-water"))
+        self.assertNotIn("不归你", self.desk("next", who="design-systems"))
         self.assertNotIn("有问题", self.desk("doctor"))
 
     def test_links_and_role_names(self):

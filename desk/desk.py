@@ -105,7 +105,8 @@ def message(d, t):
 
 def order(d):
     note, t = d.advice()
-    return note + (f"\n{short(d, t)}" if t else "")
+    mine = d.who in ("", "lead", "user") or (t and t["status"] in ("todo", "running") and t["role"] == d.who) or (t and t["status"] == "review" and d.roles[d.who]["review"])
+    return note + (f"\n{short(d, t)}" if t else "") + ("" if mine else "\n这一步不归你，停下等负责人通知")
 
 
 def cmd_start(d, a):
@@ -125,7 +126,7 @@ def cmd_start(d, a):
         return "\n".join(out + ["等你验收：", *[short(d, x) for x in d.tasks("review")]])
     if t and t["status"] == "todo" and t["role"] == d.who:
         return "\n".join(out + [f"轮到你。运行 {RUN} take T{t['num']} --as {d.who}", "", brief(d, t)])
-    return "\n".join(out + ["现在没轮到你，停下等负责人通知，不要自己找事做。", order(d)])
+    return "\n".join(out + ["现在没轮到你，不要自己找事做。", order(d)])
 
 
 def summary(d):
