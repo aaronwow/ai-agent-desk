@@ -11,7 +11,7 @@
     {"id": "qa", "title": "质量组", "doc": "departments/qa.md"}
   ],
   "operations": [
-    {"id": "build-server", "title": "编译服务端", "heavy": true},
+    {"id": "build-server", "title": "编译服务端"},
     {"id": "build-client", "title": "编译客户端", "heavy": true},
     {"id": "test-server", "title": "服务端测试"},
     {"id": "test-client", "title": "客户端测试", "heavy": true},

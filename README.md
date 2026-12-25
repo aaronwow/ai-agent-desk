@@ -62,8 +62,8 @@ Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
 ```json
 {
   "heavy": ["build"],
-  "shared": ["server/src/main.rs"],
-  "checks": [{"name": "单元测试", "when": ["server/**"], "cmd": "cargo test", "minutes": 10}],
+  "shared": ["server/cmd/server/main.go"],
+  "checks": [{"name": "单元测试", "when": ["server/**"], "cmd": "cd server && go test ./...", "minutes": 10}],
   "limits": {"build": 300}
 }
 ```

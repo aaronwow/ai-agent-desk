@@ -7,6 +7,14 @@
   {"ext": ["rs"], "pattern": "\\.clone\\(\\)", "why": "克隆可能申请内存，改成借用"},
   {"ext": ["rs"], "pattern": "\\b(print|println|eprint|eprintln|dbg|trace|debug|info|warn|error)!", "why": "热路径不打日志，记编号"},
   {"ext": ["rs"], "pattern": "\\.lock\\(\\)|\\bMutex\\b|\\bRwLock\\b|\\.await\\b", "why": "会等待，改成消息队列"},
+  {"ext": ["go"], "pattern": "\\b(make|new)\\s*\\(", "why": "申请内存，改成启动时建好反复用"},
+  {"ext": ["go"], "pattern": "&\\s*[A-Za-z_][\\w.]*\\s*\\{|\\[\\][\\w.*\\[\\]]+\\{|\\bmap\\[[^\\]]+\\][\\w.*\\[\\]]+\\{", "why": "新建对象、切片或 map，改成复用预留好的"},
+  {"ext": ["go"], "pattern": "\\[\\](byte|rune)\\s*\\(|\\bstring\\s*\\(|\\bstrings\\.\\w+\\s*\\(|\\bstrconv\\.(Itoa|Format\\w+|Quote\\w*)\\b", "why": "转换或拼字符串会申请内存，记编号"},
+  {"ext": ["go"], "pattern": "\\b(fmt|log|slog|json)\\.\\w+", "why": "热路径不拼文字、不打日志、不做序列化"},
+  {"ext": ["go"], "pattern": "(=|\\(|,|\\breturn|\\bdefer|\\bgo)\\s*func\\s*\\(", "why": "每次执行都可能新建函数，提到外面"},
+  {"ext": ["go"], "pattern": "\\bgo\\s+(func\\b|[\\w.]+\\s*\\()", "why": "每次都新开 goroutine，改成启动时开好"},
+  {"ext": ["go"], "pattern": "\\.R?Lock\\s*\\(\\s*\\)|\\.Wait\\s*\\(\\s*\\)|\\btime\\.(Sleep|After|Tick|NewTimer|NewTicker)\\b", "why": "会等待或新建计时器，改成消息队列"},
+  {"ext": ["go"], "pattern": "\\bsort\\.(Slice|SliceStable|Sort|Stable)\\b|\\breflect\\.", "why": "会申请内存，排序改用 slices.SortFunc"},
   {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bnew\\b\\s*[(A-Za-z_]|\\b(malloc|calloc|realloc)\\s*\\(", "why": "申请内存，改成对象池或预留数组"},
   {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\b(MakeShared|MakeUnique|MakeShareable|make_shared|make_unique)\\b", "why": "申请内存，改成启动时建好"},
   {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\b(NewObject|SpawnActor\\w*|CreateWidget|CreateDefaultSubobject)\\b", "why": "热路径不生成对象，用池"},
@@ -31,6 +39,8 @@
 {"id":"pure","title":"规则代码不自己取时间和随机数","tag":"pure","files":["server/rules/*", "*.pure.*", "*_pure.*"],"forbid":[
   {"ext": ["rs"], "pattern": "\\b(SystemTime|Instant|Utc|Local)::now\\b|\\bthread_rng\\b|\\brand::(rng|random)\\b", "why": "时间和随机数从参数传入，才能重复测试"},
   {"ext": ["rs"], "pattern": "\\bstd::(fs|net|env|process|thread)\\b|\\btokio::|\\bsqlx::|\\.await\\b", "why": "规则只做计算，不读文件、不联网、不查库"},
+  {"ext": ["go"], "pattern": "\\btime\\.(Now|Since|Until|Sleep|After|Tick)\\b|\\brand\\.\\w+\\s*\\(", "why": "时间和随机数从参数传入，才能重复测试"},
+  {"ext": ["go"], "pattern": "\\b(os|net|http|sql|exec|ioutil)\\.[A-Z]\\w*|\\bgo\\s+(func\\b|[\\w.]+\\s*\\()|<-", "why": "规则只做计算，不读文件、不联网、不查库、不开并发"},
   {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "\\bDate\\.now\\b|\\bnew\\s+Date\\b|\\bMath\\.random\\b|\\bperformance\\.now\\b|\\bfetch\\s*\\(", "why": "时间和随机数从参数传入，才能重复测试"},
   {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bFPlatformTime\\b|\\bFDateTime::(Now|UtcNow)\\b|\\bFMath::(F?Rand\\w*|S?Rand\\w*)\\b|\\bstd::(rand|random_device)\\b|\\bsystem_clock\\b", "why": "时间和随机数从参数传入，才能重复测试"},
   {"ext": ["cs"], "pattern": "\\bDateTime\\.(Now|UtcNow)\\b|\\bRandom\\.(Range|value)\\b|\\bTime\\.(time|deltaTime)\\b", "why": "时间和随机数从参数传入，才能重复测试"}

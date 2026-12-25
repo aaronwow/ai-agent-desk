@@ -167,6 +167,8 @@ func blank(src, ext string) string {
 			case s[0] == 'R' && !word(i-1) && cppR.MatchString(s):
 				m := cppR.FindStringSubmatch(s)
 				end = until(i+len(m[0]), ")"+m[1]+`"`)
+			case s[0] == '`' && ext == "go": // Go 的反引号里没有转义
+				end = until(i+1, "`")
 			case s[0] == '`':
 				end = quote(i, true)
 			case s[0] == '"':

@@ -570,7 +570,7 @@ func TestRetro(t *testing.T) {
 func TestGameSkill(t *testing.T) {
 	p := setup(t, "game")
 	p.has(p.yes("lead", "start"), "skills/game/SKILL.md")
-	p.has(p.yes("lead", "seed"), "T23")
+	p.has(p.yes("lead", "seed"), "T24")
 	p.no("已经有任务", "lead", "seed")
 	p.has(p.yes("lead", "next"), "T1 ")
 	out := p.yes("design-systems", "start")
@@ -665,6 +665,12 @@ func TestHotRules(t *testing.T) {
 		{"a_hot.rs", "let v = Vec::new(); // hot-ok: 只在第一帧执行", false}, {"a_hot.rs", "let v = Vec::new(); // hot-ok:", true},
 		{"a_hot.rs", "// hot-ok: 只在第一帧执行\nlet v = Vec::new();", false},
 		{"a_hot.rs", "fn f(x: &'static str) { let v = Vec::new(); }", true}, {"a_hot.rs", "let n = items.len();", false}, {"a_hot.rs", "state.lock().unwrap()", true}, {"a.rs", "let v = Vec::new();", false},
+		{"a_hot.go", "b := make([]int, 9)", true}, {"a_hot.go", "p := &Unit{hp: 1}", true}, {"a_hot.go", "ids := []int{1, 2}", true}, {"a_hot.go", "m := map[int]*Unit{}", true},
+		{"a_hot.go", "slog.Info(name)", true}, {"a_hot.go", "s := string(b)", true}, {"a_hot.go", "each(func(u int) { hit(u) })", true}, {"a_hot.go", "go send(u)", true}, {"a_hot.go", "w.mu.Lock()", true},
+		{"a_hot.go", "func (w *World) Step(dt int) {", false}, {"a_hot.go", "func near(a, b []int) []int {", false}, {"a_hot.go", "var pos [512]Vec", false}, {"a_hot.go", "out = append(out[:0], id)", false},
+		{"a_hot.go", "p := &w.units[i]", false}, {"a_hot.go", "v := Vec{1, 2}", false}, {"a_hot.go", "if a&b == 0 {", false}, {"a_hot.go", "for i := range w.units {", false}, {"a_hot.go", "x := `make(` + \"new(\"", false},
+		{"a_hot.go", "s := `\\`; b := make([]int, 9)", true},
+		{"server/rules/hit.go", "t := time.Now()", true}, {"server/rules/hit.go", "n := rand.IntN(6)", true}, {"server/rules/hit.go", "ch <- 1", true}, {"server/rules/hit.go", "u := make([]int, 3)", false}, {"server/rules/hit.go", "if a < -b {", false},
 		{"a_hot.rs", "// cold:begin\nlet v = Vec::new();\n// cold:end", false}, {"b.rs", "// hot:begin\nlet v = vec![1];\n// hot:end", true},
 		{"b.rs", "// hot:begin\nlet v = 1;", true},
 		{"M.hot.cpp", "auto* A = new FThing();", true}, {"M.hot.cpp", "TArray<int32> Out;", true}, {"M.hot.cpp", "TArray<int32, TInlineAllocator<8>> Out;", false},
