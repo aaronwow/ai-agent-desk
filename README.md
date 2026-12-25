@@ -1,77 +1,93 @@
 # ProjectDesk
 
-给单个项目用的任务管理系统。装进任意项目，AI 按它领任务、交付和验收，你在网页上看进度、做决定。不想用了随时移除，项目原来的规范一字不变。
+给单个项目用的任务管理系统。装进任意项目，AI 按它规划、领任务、交付和验收，几条线可以同时跑。你在网页上看进度、做决定。不想用了随时移除，项目原来的规范一字不变。
 
-只需要 Python 3.9 以上，不用装别的。
+整套就是一个 `desk.exe`，提示词、看板和 SQLite 都在里面，不用装别的。
 
 ## 装进项目
 
+空文件夹和老项目都一样，二选一：
+
+- **双击。** 把 `desk.exe` 复制到项目文件夹，双击，按回车确认。装好会自动打开看板。
+- **命令。** 在项目文件夹里运行：
+
 ```powershell
-python D:\ProjectDesk\install.py D:\你的项目 --ext game
+D:\ProjectDesk\desk.exe init
 ```
 
-不做游戏就去掉 `--ext game`。它只做两件事：建一个 `.desk` 文件夹，在 `AGENTS.md` 末尾加一小段引用。没有 `AGENTS.md` 就新建一份。
+它只做两件事：建一个 `.desk` 文件夹（程序自己也复制进去），在 `AGENTS.md` 末尾加一小段引用，没有就新建。之后项目外面的那份 `desk.exe` 就用不到了。
+
+## 放 skill
+
+把整个 skill 文件夹放进 `.desk\skills`，马上生效，不用重装。游戏项目：
+
+```powershell
+Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
+```
+
+放对的样子是 `.desk\skills\game\SKILL.md`。运行 `.desk\desk.exe doctor` 可以检查。
 
 ## 开始用
 
-在项目文件夹里：
+在这个项目里开一个 AI 对话，用平常的话说：
 
-```powershell
-python .desk/desk.py serve
-```
+- 老项目：“用任务系统管理这个项目，把现在要做的事整理进去。”
+- 新项目：“用任务系统管理这个项目，我想做一个……”
 
-这是给你看的看板。然后开一个 AI 对话，说一句“你是这个项目的负责人”，它会读手册并接管任务。全新的游戏项目，再请它“用起步计划建好第一批任务”。
+它会先看项目和 skill，问你几个关键问题，再把任务建好。之后让它派工，或你自己多开几个对话，各说一句“你负责服务端”之类的话。
 
-两种用法都行：
-
-- **一个负责人对话，加若干岗位对话。** 负责人派工，岗位做，做完交回。
-- **只开一个对话。** 它轮流用不同岗位的身份，一项一项做完，每项由另一个独立的子 Agent 核对。
+看板：双击 `.desk\desk.exe`。
 
 ## 移除
 
 ```powershell
-python .desk/desk.py detach
+.desk\desk.exe detach
 ```
 
 `AGENTS.md` 恢复原样。任务记录还在 `.desk` 里，彻底不要了再手动删掉这个文件夹。
 
 ## 升级
 
-改 `D:\ProjectDesk` 里的文件，再运行一次安装命令。任务数据、`config.json`、`rules.json` 和 `notes` 不会被覆盖。项目里直接改过的系统文件会先提醒，不会悄悄盖掉。
-
-## 里面有什么
-
-| 位置 | 内容 |
-|---|---|
-| [desk/START.md](desk/START.md) | 所有 AI 开工先读的一页 |
-| [desk/prompts/lead.md](desk/prompts/lead.md) | 负责人手册 |
-| [desk/prompts/worker.md](desk/prompts/worker.md) | 执行者手册 |
-| [desk/prompts/review.md](desk/prompts/review.md) | 验收手册 |
-| [desk/prompts/improve.md](desk/prompts/improve.md) | 计时、复盘和改进提示词 |
-| [extensions/game](extensions/game/README.md) | 游戏开发扩展：7 个部门、31 个岗位 |
-| [DESIGN.md](DESIGN.md) | 为什么这样设计 |
+用新版 `desk.exe` 在项目里再运行一次 `init`。任务、`config.json`、`rules.json`、`notes` 和 `skills` 都不动。项目里直接改过的系统文件会先备份到 `.desk\data`。
 
 ## 项目自己的设置
 
-都在项目的 `.desk` 里，升级不会动。
-
-| 文件 | 用途 |
+| `.desk` 里的文件 | 用途 |
 |---|---|
-| `config.json` | 同时做几项、看板端口、复盘间隔、耗时上限、交付时自动跑的检查 |
-| `rules.json` | 本项目的写法限制，格式同扩展的 `rules.json` |
-| `notes/all.md`、`notes/岗位编号.md` | 本项目对流程和岗位的补充，由负责人写 |
-
-交付时自动跑测试的写法：
+| `config.json` | 看板端口、同时做几项（0 不限）、重操作同时跑几个、公用文件、复盘间隔、耗时上限、交付时自动跑的检查 |
+| `rules.json` | 本项目的写法限制，格式同 skill 的 `rules.json` |
+| `notes/all.md`、`notes/岗位编号.md` | 本项目对流程和岗位的补充 |
+| `roles/岗位编号.md` | 本项目自己加的岗位 |
 
 ```json
 {
+  "heavy": ["build"],
+  "shared": ["server/src/main.rs"],
   "checks": [{"name": "单元测试", "when": ["server/**"], "cmd": "cargo test", "minutes": 10}],
-  "limits": {"build-client": 300}
+  "limits": {"build": 300}
 }
 ```
 
-## 改完怎么验
+## 自己写一个 skill
+
+一个文件夹，只有 `SKILL.md` 必须有，开头写 `name` 和 `description`，格式和 Claude、Codex 的 skill 相同。其余按需要加：
+
+| 文件 | 作用 |
+|---|---|
+| `roles/*.md` | 岗位手册，写法见 [游戏 skill 的说明](skills/game/roles/_FORMAT.md) |
+| `skill.json` | 部门、层次名称、要计时的操作（`heavy` 会自动排队）、起步计划的文件名 |
+| `rules.json` | 交付时自动检查的写法 |
+
+## 改这个工具
+
+需要 Go。改完先测再编译：
 
 ```powershell
-python -B D:\ProjectDesk\tests\test_desk.py
+go test .
 ```
+
+```powershell
+go build -trimpath -ldflags "-s -w" -o desk.exe .
+```
+
+为什么这样设计，见 [DESIGN.md](DESIGN.md)。

@@ -1,0 +1,38 @@
+[
+{"id":"hot","title":"热路径不申请内存、不等待","tag":"hot","files":["*.hot.*", "*_hot.*"],"forbid":[
+  {"ext": ["rs"], "pattern": "\\b(Box|Rc|Arc)::new\\b", "why": "申请内存，改成启动时建好"},
+  {"ext": ["rs"], "pattern": "\\b(Vec|VecDeque|String|HashMap|HashSet|BTreeMap|BTreeSet)::(new|with_capacity|from)\\b", "why": "新建容器，改成复用预留好的"},
+  {"ext": ["rs"], "pattern": "\\b(vec|format)!", "why": "申请内存，改成复用缓冲"},
+  {"ext": ["rs"], "pattern": "\\.(to_vec|to_string|to_owned|collect|into_boxed_slice)\\b", "why": "会申请内存，改成写进已有的缓冲"},
+  {"ext": ["rs"], "pattern": "\\.clone\\(\\)", "why": "克隆可能申请内存，改成借用"},
+  {"ext": ["rs"], "pattern": "\\b(print|println|eprint|eprintln|dbg|trace|debug|info|warn|error)!", "why": "热路径不打日志，记编号"},
+  {"ext": ["rs"], "pattern": "\\.lock\\(\\)|\\bMutex\\b|\\bRwLock\\b|\\.await\\b", "why": "会等待，改成消息队列"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bnew\\b\\s*[(A-Za-z_]|\\b(malloc|calloc|realloc)\\s*\\(", "why": "申请内存，改成对象池或预留数组"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\b(MakeShared|MakeUnique|MakeShareable|make_shared|make_unique)\\b", "why": "申请内存，改成启动时建好"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\b(NewObject|SpawnActor\\w*|CreateWidget|CreateDefaultSubobject)\\b", "why": "热路径不生成对象，用池"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\b(LoadObject|StaticLoadObject|LoadClass|LoadSynchronous|TryLoad)\\b", "why": "热路径不加载资源，提前加载"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bGetAllActors\\w*|\\bTActorIterator\\b|\\bTObjectIterator\\b", "why": "全场查找，改成维护好的名单"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bFString::|\\bFText::|\\bFString\\s+\\w+|\\bstd::(string|to_string)\\b", "why": "拼字符串会申请内存，用 FName 或编号"},
+  {"ext": ["cpp", "cc", "inl"], "pattern": "^\\s*(const\\s+)?T(Array|Map|Set)<[^;()]*>\\s+\\w+\\s*(;|=|\\{)", "unless": "(Inline|Fixed)Allocator", "why": "局部容器会申请内存，用 TInlineAllocator 或复用成员"},
+  {"ext": ["cpp", "cc", "inl"], "pattern": "^\\s*std::(vector|map|unordered_map|set|deque|function)<[^;()]*>\\s+\\w+\\s*(;|=|\\{|\\()", "why": "局部容器会申请内存，复用成员"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bUE_LOGF?M?T?\\b|\\bprintf\\s*\\(|\\bstd::cout\\b", "why": "热路径不打日志"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bFScopeLock\\b|\\bstd::(lock_guard|unique_lock|scoped_lock)\\b", "why": "会等锁，改成消息队列"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "\\bnew\\s+[A-Za-z_]", "why": "新建对象，改成启动时建好反复用"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "(=|\\breturn\\b|\\()\\s*[\\[{]", "why": "新建数组或对象，改成复用"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "\\.(map|filter|slice|concat|split|flatMap|reduce|entries|keys|values|forEach)\\s*\\(|\\.\\.\\.", "why": "会产生临时对象，改成普通 for 循环"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "=>|\\bfunction\\b\\s*\\(", "why": "每次执行都会新建函数，提到外面"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "\\bJSON\\.|\\bconsole\\.|\\bawait\\b", "why": "热路径不做序列化、日志和等待"},
+  {"ext": ["cs"], "pattern": "\\bnew\\s+[A-Za-z_\\[]\\w*", "unless": "^new\\s+(Vector[234]|Quaternion|Color|Color32|Rect|Ray|Bounds|float[234]|int[234]|quaternion)$", "why": "新建对象会触发垃圾回收，用池"},
+  {"ext": ["cs"], "pattern": "\\.(Where|Select|ToList|ToArray|OrderBy|Any|All|First|FirstOrDefault|Sum|Count)\\s*\\(", "why": "LINQ 会产生临时对象，改成 for 循环"},
+  {"ext": ["cs"], "pattern": "\\bstring\\.(Format|Concat|Join)\\b|\\.ToString\\s*\\(|\\bDebug\\.Log", "why": "拼字符串和日志会申请内存"},
+  {"ext": ["cs"], "pattern": "\\b(Instantiate|FindObjectsOfType|FindObjectOfType|FindFirstObjectByType|GetComponent\\w*)\\b", "why": "提前取好并保存"},
+  {"ext": ["gd"], "pattern": "\\.new\\s*\\(|\\.duplicate\\s*\\(|\\bload\\s*\\(|\\bprint\\s*\\(|\\.instantiate\\s*\\(", "why": "热路径不新建、不加载、不打日志"}
+]},
+{"id":"pure","title":"规则代码不自己取时间和随机数","tag":"pure","files":["server/rules/*", "*.pure.*", "*_pure.*"],"forbid":[
+  {"ext": ["rs"], "pattern": "\\b(SystemTime|Instant|Utc|Local)::now\\b|\\bthread_rng\\b|\\brand::(rng|random)\\b", "why": "时间和随机数从参数传入，才能重复测试"},
+  {"ext": ["rs"], "pattern": "\\bstd::(fs|net|env|process|thread)\\b|\\btokio::|\\bsqlx::|\\.await\\b", "why": "规则只做计算，不读文件、不联网、不查库"},
+  {"ext": ["ts", "tsx", "js", "jsx", "mjs"], "pattern": "\\bDate\\.now\\b|\\bnew\\s+Date\\b|\\bMath\\.random\\b|\\bperformance\\.now\\b|\\bfetch\\s*\\(", "why": "时间和随机数从参数传入，才能重复测试"},
+  {"ext": ["cpp", "cc", "c", "h", "hpp", "inl"], "pattern": "\\bFPlatformTime\\b|\\bFDateTime::(Now|UtcNow)\\b|\\bFMath::(F?Rand\\w*|S?Rand\\w*)\\b|\\bstd::(rand|random_device)\\b|\\bsystem_clock\\b", "why": "时间和随机数从参数传入，才能重复测试"},
+  {"ext": ["cs"], "pattern": "\\bDateTime\\.(Now|UtcNow)\\b|\\bRandom\\.(Range|value)\\b|\\bTime\\.(time|deltaTime)\\b", "why": "时间和随机数从参数传入，才能重复测试"}
+]}
+]

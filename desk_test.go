@@ -1,0 +1,796 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+)
+
+// 编译出真正的程序，装进临时项目，用真实命令跑。每个用例有自己的项目，全部并行。
+
+var exe string
+
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "desk-bin-")
+	must(err)
+	exe = filepath.Join(dir, exeName())
+	if out, err := exec.Command("go", "build", "-o", exe, ".").CombinedOutput(); err != nil {
+		fmt.Println(string(out))
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(dir)
+	os.Exit(code)
+}
+
+type P struct {
+	*testing.T
+	dir string
+}
+
+func setup(t *testing.T, opts ...string) *P {
+	t.Parallel()
+	p := &P{t, filepath.Join(t.TempDir(), "项目 a")}
+	p.put("AGENTS.md", "# 规范\n\n用制表符。\n")
+	p.put("src/a.txt", "1\n")
+	if !strings.Contains(fmt.Sprint(opts), "nogit") {
+		p.sh(true, "git", "init", "-q")
+		p.commit()
+	}
+	p.sh(true, exe, "init")
+	if strings.Contains(fmt.Sprint(opts), "game") {
+		copyTree("skills/game", filepath.Join(p.dir, ".desk/skills/game"))
+	}
+	return p
+}
+
+func (p *P) in(dir string, name string, args ...string) (string, int) {
+	p.Helper()
+	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_NOSYSTEM=1", "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.com", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.com")
+	out, err := cmd.CombinedOutput()
+	if err != nil && cmd.ProcessState == nil {
+		p.Fatalf("运行不了 %s：%v", name, err)
+	}
+	if strings.Contains(string(out), "goroutine ") {
+		p.Fatalf("%s %v 崩溃了\n%s", name, args, out)
+	}
+	return string(out), cmd.ProcessState.ExitCode()
+}
+
+func (p *P) sh(ok bool, name string, args ...string) string {
+	p.Helper()
+	out, code := p.in(p.dir, name, args...)
+	if (code == 0) != ok {
+		p.Fatalf("%s %q 退出码 %d\n%s", filepath.Base(name), args, code, out)
+	}
+	return out
+}
+
+func (p *P) commit() {
+	p.Helper()
+	p.sh(true, "git", "add", "-A")
+	p.sh(true, "git", "commit", "-qm", "x")
+}
+
+func (p *P) path(name string) string { return filepath.Join(p.dir, name) }
+
+func (p *P) put(name, text string) {
+	p.Helper()
+	must(os.MkdirAll(filepath.Dir(p.path(name)), 0o755))
+	must(os.WriteFile(p.path(name), []byte(text), 0o644))
+}
+
+func (p *P) get(name string) string {
+	data, err := os.ReadFile(p.path(name))
+	if err != nil {
+		return "（没有这个文件）"
+	}
+	return string(data)
+}
+
+func (p *P) args(who, line string, rest []string) []string {
+	args := append(strings.Fields(line), rest...)
+	if who != "" {
+		args = append([]string{args[0], "--as", who}, args[1:]...)
+	}
+	return args
+}
+
+// yes 要求成功，no 要求被规则拦下（退出码 2）并且提示里有 has。line 按空格切，rest 原样传。
+func (p *P) yes(who, line string, rest ...string) string {
+	p.Helper()
+	return p.sh(true, p.path(".desk/"+exeName()), p.args(who, line, rest)...)
+}
+
+func (p *P) no(has, who, line string, rest ...string) string {
+	p.Helper()
+	out, code := p.in(p.dir, p.path(".desk/"+exeName()), p.args(who, line, rest)...)
+	if code != 2 || !strings.Contains(out, has) {
+		p.Fatalf("%s %s 应该被拦下并提到“%s”，实际退出码 %d\n%s", who, line, has, code, out)
+	}
+	return out
+}
+
+func (p *P) has(text, want string) {
+	p.Helper()
+	if !strings.Contains(text, want) {
+		p.Fatalf("应该有“%s”\n%s", want, text)
+	}
+}
+
+func (p *P) hasNot(text, bad string) {
+	p.Helper()
+	if strings.Contains(text, bad) {
+		p.Fatalf("不应该有“%s”\n%s", bad, text)
+	}
+}
+
+func (p *P) job(title, scope string, more ...string) {
+	p.Helper()
+	p.yes("lead", "add", append([]string{"任务" + title, "--goal", "目标", "--accept", "a.txt 是 2", "--scope", scope}, more...)...)
+}
+
+func (p *P) conf(change func(c *Config)) {
+	c := readConfig(p.path(".desk"))
+	change(&c)
+	c.save(p.path(".desk"))
+}
+
+var report4 = []string{"--did", "改了 a", "--checked", "看过文件", "--untested", "无", "--slow", "无"}
+
+// ---- 安装 ----
+
+func TestAttachRestoresEveryByte(t *testing.T) {
+	p := setup(t)
+	for _, old := range []string{"", "# a", "# a\n", "# a\r\n\r\nb\r\n", "\ufeff# bom\n", "中文\n\n\n", "a\r\nb\nc"} {
+		p.yes("", "detach")
+		p.put("AGENTS.md", old)
+		p.put("CLAUDE.md", old)
+		p.yes("", "attach")
+		now := p.get("AGENTS.md")
+		if !strings.HasPrefix(now, old) || !strings.Contains(now, ".desk/START.md") || !strings.Contains(p.get("CLAUDE.md"), ".desk/START.md") {
+			t.Fatalf("接入不对：%q", now)
+		}
+		p.yes("", "attach")
+		if now != p.get("AGENTS.md") {
+			t.Fatal("重复接入不应再加一段")
+		}
+		p.yes("", "detach")
+		if p.get("AGENTS.md") != old || p.get("CLAUDE.md") != old {
+			t.Fatalf("没恢复成原样：%q", old)
+		}
+	}
+	p.yes("", "attach")
+	p.put("AGENTS.md", p.get("AGENTS.md")+"后来加的\n")
+	p.yes("", "detach")
+	if p.get("AGENTS.md") != "a\r\nb\nc后来加的\n" {
+		t.Fatalf("接入后加的内容要留下：%q", p.get("AGENTS.md"))
+	}
+	os.Remove(p.path("AGENTS.md"))
+	p.put("CLAUDE.md", "@AGENTS.md\n")
+	p.yes("", "attach")
+	if p.get("CLAUDE.md") != "@AGENTS.md\n" {
+		t.Fatal("已经引用 AGENTS.md 的 CLAUDE.md 不用动")
+	}
+	p.yes("", "detach")
+	if exists(p.path("AGENTS.md")) {
+		t.Fatal("接入时新建的文件要删掉")
+	}
+}
+
+func TestUpgradeKeepsProjectFiles(t *testing.T) {
+	p := setup(t, "game")
+	p.job("甲", "src", "--role", "eng-ui")
+	p.put(".desk/notes/all.md", "只属于本项目\n")
+	p.put(".desk/START.md", "改过")
+	p.put(".desk/prompts/old.md", "旧版才有的")
+	m := map[string]string{}
+	must(json.Unmarshal([]byte(p.get(".desk/data/manifest.json")), &m))
+	m["prompts/old.md"] = sum([]byte("旧版才有的"))
+	p.put(".desk/data/manifest.json", compact(m))
+	p.conf(func(c *Config) { c.Port = 9999 })
+	p.has(p.sh(true, exe, "init"), "START.md")
+	p.has(p.get(".desk/START.md"), "先读这里")
+	if l, _ := filepath.Glob(p.path(".desk/data/replaced-*/START.md")); len(l) != 1 {
+		t.Fatal("项目里改过的系统文件要留一份")
+	}
+	if exists(p.path(".desk/prompts/old.md")) || readConfig(p.path(".desk")).Port != 9999 {
+		t.Fatal("旧版多出的文件要清掉，设置要保留")
+	}
+	p.has(p.yes("", "list"), "甲")
+	p.has(p.yes("lead", "start"), ".desk/notes/all.md")
+	p.hasNot(p.sh(true, exe, "init"), "改过，旧的放在")
+	p.has(p.yes("", "init"), "已升级") // 用项目里那一份升级自己
+}
+
+func TestInstallRefusesWrongPlaces(t *testing.T) {
+	p := setup(t)
+	if out, code := p.in(p.path("src"), exe, "init"); code != 2 || !strings.Contains(out, "已经装了") {
+		t.Fatal(out)
+	}
+	other := filepath.Join(p.TempDir(), "b")
+	must(os.MkdirAll(filepath.Join(other, ".desk/别人的"), 0o755))
+	if out, code := p.in(other, exe, "init"); code != 2 || exists(filepath.Join(other, "AGENTS.md")) || exists(filepath.Join(other, ".desk/data")) {
+		t.Fatal(out)
+	}
+	if out, code := p.in(p.TempDir(), exe, "status"); code != 2 || !strings.Contains(out, "desk init") {
+		t.Fatal(out)
+	}
+}
+
+func TestUpgradeWhileBoardIsRunning(t *testing.T) {
+	p := setup(t)
+	p.board()
+	p.has(p.sh(true, exe, "init"), "已升级")
+	p.has(p.yes("", "status"), "还没有任务")
+}
+
+// ---- 任务流转 ----
+
+func TestWholeLife(t *testing.T) {
+	p := setup(t)
+	p.has(p.yes("lead", "start"), "setup.md")
+	p.job("甲", "src/b.txt")
+	p.has(p.yes("worker", "start"), "take T1 --as worker")
+	p.yes("worker", "take T1")
+	p.put("src/a.txt", "2\n")
+	p.has(p.yes("worker", "changes 1"), "范围外 src/a.txt")
+	p.no("src/a.txt", "worker", "finish 1", report4...)
+	p.no("为什么", "worker", "scope 1 --add src")
+	p.yes("worker", "scope 1 --add src --why 就是改它")
+	p.yes("worker", "finish 1", report4...)
+	p.no("不能验收自己", "worker", "accept 1 我自己看过了没问题")
+	p.no("没有验收权限", "worker/2", "accept 1 我替他看过了没问题")
+	p.has(p.yes("reviewer", "next"), "T1")
+	p.yes("reviewer", "return 1 数字应该是3，现在是2")
+	p.job("乙", "docs", "--layer", "0")
+	p.has(p.yes("worker", "take"), "T1 任务甲") // 退回的排最前
+	p.put("src/a.txt", "3\n")
+	p.commit()
+	p.yes("worker", "finish 1", report4...)
+	p.has(p.yes("lead", "accept 1 打开文件看过，是3"), "T2")
+	p.has(p.yes("", "times 1"), "退回 1 次")
+}
+
+func TestParallelLines(t *testing.T) {
+	p := setup(t)
+	p.job("甲", "src")
+	p.job("乙", "docs")
+	p.job("丙", "src/a.txt")
+	p.has(p.yes("lead", "next"), "可以同时开工")
+	p.yes("worker", "take T1")
+	p.no("你手上还有 T1", "worker", "take T2")
+	p.no("碰到一起", "worker/2", "take T3")
+	p.has(p.yes("lead", "next"), "等别人改完文件")
+	p.has(p.yes("worker/2", "take"), "T2 任务乙") // 自动跳过撞车的
+	p.no("碰到一起", "worker/2", "scope 2 --add src/a.txt --why 顺便")
+	p.put("src/a.txt", "2\n")
+	p.put("docs/b.md", "新\n")
+	p.hasNot(p.yes("worker", "changes 1"), "docs/b.md")
+	p.has(p.yes("worker", "finish 1", report4...), "改了 1 个文件")
+	p.yes("worker", "take T3") // 甲交付后文件放出来了
+	p.has(p.yes("worker/2", "finish 2", report4...), "改了 1 个文件")
+	if r := p.db(func(d *Desk) Result { return d.get(2).result() }); fmt.Sprint(r.Files) != "[docs/b.md]" {
+		t.Fatalf("乙的清单混进了别人的：%v", r.Files)
+	}
+}
+
+func (p *P) db(ask func(d *Desk) Result) Result {
+	d := &Desk{home: p.path(".desk"), root: p.dir, roles: map[string]Role{}, conf: readConfig(p.path(".desk"))}
+	db, err := openDB(p.path(".desk/data/desk.sqlite3"))
+	must(err)
+	defer db.Close()
+	d.db = db
+	return ask(d)
+}
+
+func TestSharedFilesAndLimit(t *testing.T) {
+	p := setup(t)
+	p.conf(func(c *Config) { c.Shared, c.MaxRunning = []string{"src/list.txt", "src/reg.txt"}, 2 })
+	p.job("甲", "src/a.txt", "--scope", "src/list.txt")
+	p.job("乙", "src/b.txt", "--scope", "src/list.txt")
+	p.job("丙", "docs")
+	p.yes("worker", "take T1")
+	p.yes("worker/2", "take T2")
+	p.no("上限", "worker/3", "take T3")
+	p.put("src/list.txt", "登记\n")
+	p.yes("worker", "finish 1", report4...)
+	p.yes("worker/3", "take T3")
+	p.put("src/reg.txt", "没人认领的登记\n")
+	p.yes("worker/2", "finish 2", report4...) // 公用文件变了不算越界，但要提醒
+	p.has(p.yes("", "show 2"), "公用文件也有变化")
+}
+
+func TestManyTakeAtOnce(t *testing.T) {
+	p := setup(t)
+	p.job("甲", "src")
+	got := make(chan int, 8)
+	for i := range 8 {
+		go func() {
+			code := -1
+			defer func() { got <- code }() // 中途失败也要交差，否则外面一直等
+			_, code = p.in(p.dir, p.path(".desk/"+exeName()), "take", "T1", "--as", fmt.Sprintf("worker/%d", i))
+		}()
+	}
+	won := 0
+	for range 8 {
+		if c := <-got; c == 0 {
+			won++
+		} else if c != 2 {
+			t.Errorf("退出码 %d", c)
+		}
+	}
+	if won != 1 {
+		t.Fatalf("应该只有一个领到，实际 %d 个", won)
+	}
+}
+
+func TestWorktreeSharesTasks(t *testing.T) {
+	p := setup(t)
+	p.commit()
+	p.job("甲", "src")
+	p.job("乙", "docs")
+	tree := filepath.Join(p.TempDir(), "树")
+	p.sh(true, "git", "worktree", "add", "-q", tree)
+	run := func(args ...string) (string, int) { return p.in(tree, p.path(".desk/"+exeName()), args...) }
+	out, code := run("start", "--as", "worker")
+	p.has(out, "任务甲")
+	p.has(out, filepath.ToSlash(p.path(".desk/prompts/worker.md")))
+	if out, code = run("take", "T1", "--as", "worker"); code != 0 {
+		t.Fatal(out)
+	}
+	must(os.WriteFile(filepath.Join(tree, "src/a.txt"), []byte("2\n"), 0o644))
+	p.no("回到那里", "worker", "finish 1", report4...)
+	p.yes("worker/2", "take T2")
+	p.put("docs/x.md", "1")
+	if out, code = run(append([]string{"finish", "1", "--as", "worker"}, report4...)...); code != 0 || !strings.Contains(out, "改了 1 个文件") {
+		t.Fatal(out)
+	}
+	p.yes("worker/2", "finish 2", report4...)
+}
+
+func TestChangesBeforeTakeAreNotBlamed(t *testing.T) {
+	p := setup(t)
+	p.put("old.txt", "别人没提交的")
+	p.put("src/a.txt", "别人改到一半")
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.has(p.yes("worker", "changes 1"), "没有改动")
+	p.put("src/b.txt", "新")
+	os.Remove(p.path("src/a.txt"))
+	out := p.yes("worker", "changes 1")
+	p.has(out, "src/a.txt")
+	p.has(out, "src/b.txt")
+	p.hasNot(out, "old.txt")
+}
+
+func TestHandoffKeepsFiles(t *testing.T) {
+	p := setup(t)
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.put("src/a.txt", "2\n")
+	p.yes("worker", "handoff 1 先停在这里 --then 接着改a")
+	p.commit()
+	p.has(p.yes("worker", "take"), "接着改a")
+	p.has(p.yes("worker", "finish 1", report4...), "改了 1 个文件")
+}
+
+func TestUserToldTaskSkipsApproval(t *testing.T) {
+	p := setup(t)
+	p.has(p.yes("worker", "add 顺便发现的 --accept 好"), "待定")
+	p.no("负责人决定", "worker", "approve 1")
+	p.no("负责人决定", "worker", "pause 1 不想做")
+	p.no("身份", "", "add 没身份")
+	p.has(p.yes("worker", "add 用户说的 --accept 好 --scope src --from-user"), "待做")
+	p.yes("worker", "take T2")
+	p.yes("lead", "approve 1")
+	p.no("还没定要改哪些文件", "worker/2", "take T1")
+	p.yes("worker/2", "take T1 --scope 无")
+	p.yes("lead", "add 没写完成条件")
+	p.no("没写怎么算完成", "worker/3", "take T3 --scope docs")
+}
+
+func TestNeedsMergeSplit(t *testing.T) {
+	p := setup(t)
+	for _, n := range []string{"甲", "乙", "丙"} {
+		p.job(n, "src")
+	}
+	p.yes("lead", "need 2 --add 1")
+	p.yes("lead", "need 3 --add 2")
+	p.no("互相等待", "lead", "need 1 --add 3")
+	p.no("前置还没完成", "lead", "pick 3 想先做")
+	p.no("前置还没完成", "worker", "take 3")
+	p.no("T2", "lead", "close 1 不要了")
+	p.yes("lead", "merge 1 2 --why 同一件事")
+	p.has(p.yes("", "show 1"), "并入 T2")
+	p.has(p.yes("", "list"), "等前置 T1")
+	p.no("已并入", "lead", "reopen 2 再来")
+	p.put("parts.json", `[{"title":"前半","accept":"好"},{"title":"后半","accept":"好"}]`)
+	p.yes("lead", "split 3 parts.json --why 太大")
+	p.has(p.yes("", "list --q 丙"), "等前置 T1、T4、T5")
+	p.yes("lead", "add 别的岗位 --role reviewer")
+	p.no("只归一个岗位", "lead", "merge 1 6 --why 试试")
+	p.has(p.yes("", "list"), "T6") // 失败的合并不留下一半
+}
+
+func TestQuestions(t *testing.T) {
+	p := setup(t)
+	p.job("甲", "src")
+	p.no("只有负责人能问用户", "worker", "ask 用红色吗 --user")
+	p.yes("worker", "ask 用红色吗 --options 红 蓝 --task T1")
+	p.has(p.yes("lead", "next"), "先答复岗位的提问")
+	p.no("负责人决定", "worker", "answer 1 红")
+	p.yes("lead", "escalate 1 只有他知道喜好")
+	p.no("用户本人", "lead", "answer 1 红")
+	p.yes("lead", "answer 1 红 --from-user")
+	p.has(p.yes("", "asks"), "没有等答复")
+	p.has(p.yes("", "show 1"), "用户：红")
+}
+
+func TestChecksBlockDelivery(t *testing.T) {
+	p := setup(t)
+	find := "grep -q 2 src/a.txt"
+	if runtime.GOOS == "windows" {
+		find = `findstr /c:"2" "src\a.txt"`
+	}
+	p.conf(func(c *Config) { c.Checks = []Check{{Name: "数字", When: []string{"src/**"}, Cmd: find}} })
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.put("src/a.txt", "9\n")
+	p.no("没通过", "worker", "finish 1", report4...)
+	p.put("src/a.txt", "2\n")
+	p.yes("worker", "finish 1", report4...)
+	p.has(p.yes("", "times"), "检查/数字")
+}
+
+func TestWithoutGit(t *testing.T) {
+	p := setup(t, "nogit")
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.no("--files", "worker", "finish 1", report4...)
+	p.yes("worker", "finish 1 --files src/a.txt", report4...)
+}
+
+func TestFactsDoctorBackup(t *testing.T) {
+	p := setup(t)
+	p.no("evidence", "lead", "learn build/cache 缓存 可以复用")
+	p.yes("lead", "learn build/cache 缓存 可以复用 --evidence 量过两次")
+	p.yes("lead", "learn build/cache 缓存 换版本后不能复用 --evidence 量过三次")
+	out := p.yes("", "recall 缓存")
+	p.has(out, "换版本后")
+	p.hasNot(out, "可以复用")
+	p.hasNot(p.yes("", "doctor"), "有问题")
+	must(os.MkdirAll(p.path(".desk/skills/外层/里层"), 0o755))
+	p.no("多套了一层", "", "doctor")
+	p.yes("", "backup copy.sqlite3")
+	p.no("已存在", "", "backup copy.sqlite3")
+}
+
+func TestWrongUsage(t *testing.T) {
+	p := setup(t)
+	p.no("没有 fly 这个命令", "", "fly")
+	p.no("没有 --color 这个选项", "lead", "add 甲甲 --color 红")
+	p.no("参数个数不对", "lead", "pause 1")
+	p.no("还要写 --did", "worker", "finish 1")
+	p.no("没有 cook 这个岗位", "cook", "start")
+	p.no("没有任务 T9", "", "show 9")
+	p.put("长文.txt", "\ufeff第一行\n第二行\n")
+	p.yes("lead", "add 甲甲 --goal @长文.txt")
+	p.has(p.yes("", "show 1"), "第一行\n第二行")
+}
+
+// ---- 计时与改进 ----
+
+func TestRunKeepsExitCodeAndQueues(t *testing.T) {
+	p := setup(t)
+	p.conf(func(c *Config) { c.Heavy = []string{"build"} })
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.no("没有“compile”这个操作名", "worker", "run compile -- git --version")
+	p.has(p.yes("worker", "run build -- git --version"), "git version")
+	if out, code := p.in(p.dir, p.path(".desk/"+exeName()), "run", "--as", "worker", "build", "--", "git", "rev-parse", "-q", "--verify", "没有"); code != 1 {
+		t.Fatalf("退出码应原样保留 %d\n%s", code, out)
+	}
+	p.has(p.yes("", "times 1"), "失败")
+	// 占住唯一的名额，第二个要等到放开
+	f, err := os.OpenFile(p.path(".desk/data/heavy-0"), os.O_RDWR|os.O_CREATE, 0o644)
+	must(err)
+	if !tryLock(f) {
+		t.Fatal("锁不上")
+	}
+	time.AfterFunc(2500*time.Millisecond, func() { f.Close() })
+	start := time.Now()
+	out := p.yes("worker", "run build -- git --version")
+	p.has(out, "[排队]")
+	if took := time.Since(start); took < 2*time.Second {
+		t.Fatalf("没有排队，%v 就跑完了", took)
+	}
+	p.has(p.yes("", "times"), "排队")
+}
+
+func TestSlowWarning(t *testing.T) {
+	p := setup(t)
+	op := func(sec string, more ...string) string {
+		return p.yes("worker", "run build --seconds "+sec, more...)
+	}
+	op("100", "--new", "编译")
+	for range 3 {
+		op("100")
+	}
+	p.hasNot(op("120"), "慢很多")
+	p.has(op("300"), "慢很多")
+	p.conf(func(c *Config) { c.Limits["build"] = 90 })
+	p.has(op("100"), "超过上限")
+}
+
+func TestImprovementNeedsNumbers(t *testing.T) {
+	p := setup(t)
+	p.no("操作名", "worker", "improve 编译重复跑了好多次 --op build")
+	p.yes("worker", "run build --seconds 100 --new 编译")
+	p.yes("worker", "improve 编译重复跑，改成只编改过的 --op build")
+	p.no("负责人决定", "worker", "try 1")
+	p.no("try", "lead", "settle 1 感觉快了 --keep")
+	p.yes("lead", "try 1")
+	p.no("还没跑过", "lead", "settle 1 感觉快了 --keep")
+	p.yes("worker", "run build --seconds 110")
+	p.no("没有变快", "lead", "settle 1 感觉快了 --keep")
+	p.yes("worker", "run build --seconds 40")
+	p.yes("worker", "run build --seconds 40")
+	p.has(p.yes("lead", "settle 1 只编改过的 --keep"), "改后 40 秒")
+}
+
+func TestRetro(t *testing.T) {
+	p := setup(t)
+	p.conf(func(c *Config) { c.RetroEvery = 1 })
+	p.job("甲", "src")
+	p.yes("worker", "take")
+	p.yes("worker", "finish 1 --did 做了 --checked 看了 --untested 无 --slow 等编译等了两次")
+	p.has(p.yes("lead", "accept 1 逐条看过，都成立"), "该复盘了")
+	p.has(p.yes("lead", "retro"), "等编译等了两次")
+	p.no("负责人决定", "worker", "retro --done 编译占大头，先改它")
+	p.hasNot(p.yes("lead", "retro --done 编译占大头，先改它"), "该复盘了")
+}
+
+// ---- 游戏 skill ----
+
+func TestGameSkill(t *testing.T) {
+	p := setup(t, "game")
+	p.has(p.yes("lead", "start"), "skills/game/SKILL.md")
+	p.has(p.yes("lead", "seed"), "T23")
+	p.no("已经有任务", "lead", "seed")
+	p.has(p.yes("lead", "next"), "T1 ")
+	out := p.yes("design-systems", "start")
+	p.has(out, "departments/design.md")
+	p.has(out, "take T1")
+	p.has(p.yes("env-water", "start"), "没有你能领的任务")
+	p.hasNot(p.yes("", "doctor"), "有问题")
+	heavy := 0
+	s, _ := readSkill("skills/game")
+	for _, o := range s.Operations {
+		if o.Heavy {
+			heavy++
+		}
+	}
+	if heavy < 5 || s.About == "" || s.Name != "game" {
+		t.Fatalf("skill 没读对：%+v", s)
+	}
+}
+
+// 手册里的链接都打得开，提到的岗位、命令都存在。
+func TestDocs(t *testing.T) {
+	p := setup(t, "game")
+	home := p.path(".desk")
+	known := map[string]bool{"art-source": true}
+	for _, m := range regexp.MustCompile(`(?m)^  (\S+)`).FindAllStringSubmatch(p.yes("", "roles"), -1) {
+		known[m[1]] = true
+	}
+	link := regexp.MustCompile(`\]\(([^)#]+)\)`)
+	full := regexp.MustCompile(`\.desk/[\w./-]+\.(?:md|json)`)
+	bare := regexp.MustCompile(`(?:^|[^\w(/])(\.\./(?:guides|departments|roles)/[\w-]+\.md)`)
+	name := regexp.MustCompile(`\b(?:design|eng|env|art|qa)-[a-z]+(?:-[a-z]+)?\b`)
+	call := regexp.MustCompile("`desk ([a-z]+)([^`]*)`")
+	must(filepath.WalkDir(home, func(f string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || filepath.Ext(f) != ".md" || strings.HasPrefix(e.Name(), "_FORMAT") {
+			return err
+		}
+		data, _ := os.ReadFile(f)
+		text := string(data)
+		check := func(path string) {
+			if !exists(path) && !strings.Contains(path, "notes") && !strings.HasSuffix(path, "rules.json") {
+				t.Errorf("%s 里的 %s 打不开", f, path)
+			}
+		}
+		for _, m := range link.FindAllStringSubmatch(text, -1) {
+			if !strings.HasPrefix(m[1], "http") {
+				check(filepath.Join(filepath.Dir(f), m[1]))
+			}
+		}
+		for _, m := range full.FindAllString(text, -1) {
+			check(p.path(m))
+		}
+		for _, m := range bare.FindAllStringSubmatch(text, -1) {
+			check(filepath.Join(filepath.Dir(f), m[1]))
+		}
+		for _, m := range name.FindAllString(text, -1) {
+			if !known[m] {
+				t.Errorf("%s 提到不存在的岗位 %s", f, m)
+			}
+		}
+		for _, m := range call.FindAllStringSubmatch(text, -1) {
+			ok := false
+			for _, c := range commands {
+				if c.name != m[1] {
+					continue
+				}
+				ok = true
+				for _, o := range regexp.MustCompile(` --([a-z-]+)`).FindAllStringSubmatch(m[2], -1) {
+					if _, has := c.flag(o[1]); !has && o[1] != "as" {
+						t.Errorf("%s 里的 %s 没有选项 --%s", f, m[0], o[1])
+					}
+				}
+			}
+			if !ok {
+				t.Errorf("%s 里的 %s 没有这个命令", f, m[0])
+			}
+		}
+		if strings.Contains(text, "{desk}") || strings.Contains(text, "desk.py") {
+			t.Errorf("%s 里有没换掉的旧写法", f)
+		}
+		return nil
+	}))
+}
+
+func TestHotRules(t *testing.T) {
+	p := setup(t, "game")
+	for i, c := range []struct {
+		name, code string
+		bad        bool
+	}{
+		{"a_hot.rs", "let v = Vec::new();", true}, {"a_hot.rs", "let x = a + b; // Vec::new()", false}, {"a_hot.rs", `let s = "Vec::new()";`, false},
+		{"a_hot.rs", `let s = r#"a " Vec::new()"#;`, false}, {"a_hot.rs", `let c = '"'; let v = Vec::new();`, true}, {"a_hot.rs", "fn f<'a>(x: &'a str) { let v = Vec::new(); }", true},
+		{"a_hot.rs", "let v = Vec::new(); // hot-ok: 只在第一帧执行", false}, {"a_hot.rs", "let v = Vec::new(); // hot-ok:", true},
+		{"a_hot.rs", "// hot-ok: 只在第一帧执行\nlet v = Vec::new();", false},
+		{"a_hot.rs", "fn f(x: &'static str) { let v = Vec::new(); }", true}, {"a_hot.rs", "let n = items.len();", false}, {"a_hot.rs", "state.lock().unwrap()", true}, {"a.rs", "let v = Vec::new();", false},
+		{"a_hot.rs", "// cold:begin\nlet v = Vec::new();\n// cold:end", false}, {"b.rs", "// hot:begin\nlet v = vec![1];\n// hot:end", true},
+		{"b.rs", "// hot:begin\nlet v = 1;", true},
+		{"M.hot.cpp", "auto* A = new FThing();", true}, {"M.hot.cpp", "TArray<int32> Out;", true}, {"M.hot.cpp", "TArray<int32, TInlineAllocator<8>> Out;", false},
+		{"M.hot.cpp", "const FVector Next = Position + Velocity * Dt;", false}, {"M.hot.cpp", "GetWorld()->SpawnActor<AThing>(C);", true},
+		{"M.hot.cpp", "void Step(const TArray<FVector>& In, float Dt)", false}, {"M.hot.cpp", `auto S = R"x(new A)x";`, false},
+		{"m.hot.ts", "const p = new Vec3();", true}, {"m.hot.ts", "for (let i = 0; i < n; i++) { x[i] += v[i]; }", false}, {"m.hot.ts", "const o = {x: 1};", true},
+		{"m.hot.ts", "list.map(f)", true}, {"m.ts", "const p = new Vec3();", false},
+		{"M.hot.cs", "var v = new Vector3(1, 2, 3);", false}, {"M.hot.cs", "var v = new List<int>();", true}, {"M.hot.cs", "var v = new Vector3(1, 2, 3); var l = new List<int>();", true},
+		{"server/rules/hit.rs", "let t = Instant::now();", true}, {"server/host/net.rs", "let t = Instant::now();", false},
+		{"server/rules/hit.rs", "let t = Instant::now(); // pure-ok: 只用于日志", false},
+	} {
+		name := c.name
+		if !strings.Contains(name, "/") {
+			name = fmt.Sprintf("c%d/%s", i, name)
+		}
+		p.put(name, c.code+"\n")
+		out, code := p.in(p.dir, p.path(".desk/"+exeName()), "lint", name)
+		if (code == 2) != c.bad || code == 1 {
+			t.Errorf("%s 写 %q 判断错了\n%s", c.name, c.code, out)
+		}
+	}
+	p.yes("lead", "add 移动 --role eng-server-gameplay --accept 能走 --scope move")
+	p.yes("eng-server-gameplay", "take")
+	p.put("move/m_hot.rs", "fn step() { let v: Vec<u8> = Vec::new(); }\n")
+	p.no("m_hot.rs:1", "eng-server-gameplay", "finish 1", report4...)
+	p.put("move/m_hot.rs", "fn step(x: &mut f32) { *x += 1.0; }\n")
+	p.yes("eng-server-gameplay", "finish 1", report4...)
+	p.yes("qa-function", "accept 1 跑过一遍，能走")
+}
+
+func TestOverlap(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{{"src", "src/a.txt", true}, {"src/", "./src", true}, {"src/a", "src/ab", false}, {"src/*.go", "src/a.go", true}, {"src/*.go", "docs", false}, {"src/*.go", "src/a.txt", false},
+		{"**/*.md", "src", true}, {".", "src", true}, {NONE, "src", false}, {"src/*/x.go", "src/a/x.go", true}, {"a/*.go", "a/b", true}} {
+		if overlap(c.a, c.b) != c.want || overlap(c.b, c.a) != c.want {
+			t.Errorf("%s 和 %s 应该是 %v", c.a, c.b, c.want)
+		}
+	}
+}
+
+// ---- 看板 ----
+
+func (p *P) board() string {
+	cmd := exec.Command(p.path(".desk/"+exeName()), "serve", "--no-open", "--port", fmt.Sprint(freePort()))
+	cmd.Dir = p.dir
+	out, err := cmd.StdoutPipe()
+	must(err)
+	must(cmd.Start())
+	p.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	line, _ := bufio.NewReader(out).ReadString('\n')
+	url := regexp.MustCompile(`http://[\d.:]+`).FindString(line)
+	if url == "" {
+		p.Fatal("看板没有打开：" + line)
+	}
+	return url
+}
+
+func call(url string, body any, head ...string) (int, map[string]any) {
+	req, _ := http.NewRequest("GET", url, nil)
+	if body != nil {
+		req, _ = http.NewRequest("POST", url, bytes.NewReader(pretty(body)))
+	}
+	for i := 0; i < len(head); i += 2 {
+		if head[i] == "Host" {
+			req.Host = head[i+1]
+		} else {
+			req.Header.Set(head[i], head[i+1])
+		}
+	}
+	r, err := http.DefaultClient.Do(req)
+	must(err)
+	defer r.Body.Close()
+	out := map[string]any{}
+	json.NewDecoder(r.Body).Decode(&out)
+	return r.StatusCode, out
+}
+
+func TestBoard(t *testing.T) {
+	p := setup(t)
+	url := p.board()
+	do := func(want int, body Row) map[string]any {
+		t.Helper()
+		code, out := call(url+"/api/do", body, "X-Desk", "1")
+		if code != want {
+			t.Fatalf("%v 返回 %d：%v", body, code, out)
+		}
+		return out
+	}
+	for path, want := range map[string]int{"/": 200, "/app.js": 200, "/style.css": 200, "/main.go": 404, "/../config.json": 404} {
+		if code, _ := call(url+path, nil); code != want {
+			t.Errorf("%s 返回 %d", path, code)
+		}
+	}
+	do(200, Row{"do": "add", "title": "甲甲", "role": "worker", "accept": "好", "layer": 1, "prio": 1, "needs": []string{}})
+	p.has(fmt.Sprint(do(400, Row{"do": "add", "title": "乙乙", "role": "nobody"})), "哪个岗位")
+	do(400, Row{"do": "take", "id": "1"})
+	do(400, Row{"do": "edit", "id": "1"})
+	do(200, Row{"do": "edit", "id": "1", "title": "甲改", "role": "worker", "goal": "", "accept": "好", "layer": 0, "prio": 0})
+	_, s := call(url+"/api/state", nil)
+	p.has(fmt.Sprint(s["tasks"]), "甲改")
+	_, one := call(url+"/api/task?num=1", nil)
+	p.has(fmt.Sprint(one["message"]), "take T1 --as worker")
+	p.yes("lead", "ask 选哪个颜色 --user")
+	do(200, Row{"do": "answer", "id": "1", "text": "红"})
+	p.has(p.yes("", "asks"), "没有等答复")
+	port := url[strings.LastIndex(url, ":")+1:]
+	p.has(p.yes("", "serve --no-open --port "+port), "已经开着")
+	q := &P{p.T, filepath.Join(p.TempDir(), "另一个")}
+	must(os.MkdirAll(q.dir, 0o755))
+	q.sh(true, exe, "init")
+	q.no("别的项目", "", "serve --no-open --port "+port)
+	// 别的网站借浏览器来访问
+	bad := Row{"do": "add", "title": "坏坏", "role": "worker"}
+	for _, head := range [][]string{{}, {"X-Desk", "1", "Origin", "http://evil.example"}, {"X-Desk", "1", "Host", "evil.example"}} {
+		if code, _ := call(url+"/api/do", bad, head...); code != 403 {
+			t.Errorf("%v 应该被拒绝，返回 %d", head, code)
+		}
+	}
+	p.hasNot(p.yes("", "list"), "坏坏")
+}
+
+func freePort() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	must(err)
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
+}
