@@ -524,6 +524,123 @@ func TestRunKeepsExitCodeAndQueues(t *testing.T) {
 	p.has(p.yes("", "times"), "排队")
 }
 
+func TestHeavyQueueIsFair(t *testing.T) {
+	p := setup(t)
+	p.conf(func(c *Config) { c.Heavy, c.HeavyOrder = []string{"build"}, [][]string{{"lead"}} })
+	p.yes("worker", "run build --seconds 1", "--new", "编译")
+	f, err := os.OpenFile(p.path(".desk/data/heavy-0"), os.O_RDWR|os.O_CREATE, 0o644)
+	must(err)
+	if !tryLock(f) {
+		t.Fatal("锁不上")
+	}
+	// 崩掉的程序留下的号牌不能挡住后面的人
+	dead := ".desk/data/queue/00000000000000000001~1~lead.ticket"
+	p.put(dead, "")
+	old := time.Now().Add(-time.Minute)
+	must(os.Chtimes(p.path(dead), old, old))
+	var all []*exec.Cmd
+	for _, who := range []string{"worker/3", "worker/1", "worker/2", "lead"} {
+		cmd := exec.Command(p.path(".desk/"+exeName()), "run", "--as", who, "build", "--", "git", "--version")
+		cmd.Dir = p.dir
+		must(cmd.Start())
+		all = append(all, cmd)
+		for i := 0; !strings.Contains(p.yes("", "queue"), who); i++ {
+			if i > 50 {
+				t.Fatal("没排上：" + who)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
+	p.has(p.yes("", "queue"), "1. lead")
+	f.Close()
+	for _, cmd := range all {
+		must(cmd.Wait())
+	}
+	db, err := openDB(p.path(".desk/data/desk.sqlite3"))
+	must(err)
+	defer db.Close()
+	rows, err := db.Query("select who from run where cmd<>'' order by num")
+	must(err)
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var who string
+		must(rows.Scan(&who))
+		got = append(got, who)
+	}
+	if want := []string{"lead", "worker/3", "worker/1", "worker/2"}; !slices.Equal(got, want) {
+		t.Fatalf("先后不对：%v，应该是 %v", got, want)
+	}
+	p.has(p.yes("", "queue"), "没人在排")
+}
+
+func TestGateHoldsUntilOpened(t *testing.T) {
+	p := setup(t)
+	p.job("图", "design")
+	p.job("模", "src", "--gate", "河谷", "--needs", "T1")
+	p.yes("worker", "take T1")
+	p.yes("worker", "finish T1", report4...)
+	p.yes("lead", "accept T1", "看过图，三样一致")
+	// 前置完成也不等于放行
+	p.no("还没放行", "worker", "take T2")
+	p.no("没有轮到", "worker", "take")
+	p.no("还没放行", "lead", "send T2")
+	p.no("还没放行", "lead", "pick T2", "急着要")
+	p.has(p.yes("lead", "next"), "等放行")
+	p.no("负责人决定", "worker", "gate 河谷", "--open", "我觉得可以了")
+	p.no("没有“别处”", "lead", "gate 别处", "--open", "图和灰模一致")
+	p.no("要写清", "lead", "gate 河谷", "--open", "行")
+	p.yes("lead", "gate 河谷", "--open", "图、开工单、灰模一致，用户点头")
+	p.hasNot(p.yes("lead", "next"), "等放行")
+	p.yes("worker", "take T2")
+	// 关上以后点名还在做的，不能当成已经停了
+	p.has(p.yes("lead", "gate 河谷", "--close", "图要改，先停下"), "T2 在 worker 手上")
+	p.yes("worker", "handoff T2", "停了", "--then", "等放行")
+	p.no("还没放行", "worker", "take T2")
+	p.yes("lead", "gate 河谷", "--drop", "T2")
+	p.yes("worker", "take T2")
+}
+
+func TestMapPlanWaitsForGate(t *testing.T) {
+	p := setup(t, "game")
+	out := p.yes("lead", "add", "--file", ".desk/skills/game/plan-maps.json")
+	p.has(out, "等前置")
+	p.has(p.yes("lead", "gate"), "第一张图：还没放行")
+	p.has(p.yes("lead", "next"), "写一页纸的游戏说明")
+	p.has(p.yes("", "list", "--q", "地形进引擎"), "env-terrain")
+}
+
+func TestSplitKeepsGate(t *testing.T) {
+	p := setup(t)
+	p.job("大", "src", "--gate", "河谷")
+	p.put("parts.json", `[{"title":"小一","accept":"有"},{"title":"小二","accept":"有"}]`)
+	p.yes("lead", "split 1 parts.json", "--why", "太大")
+	p.no("还没放行", "worker", "take T2", "--scope", "src")
+}
+
+func TestLeadMustTidyBeforeNewWork(t *testing.T) {
+	p := setup(t)
+	p.conf(func(c *Config) { c.RetroEvery, c.NotesLines = 1, 10 })
+	for i := 1; i <= 2; i++ {
+		p.job(fmt.Sprint(i), "src")
+		p.yes("worker", "take")
+		p.yes("worker", fmt.Sprintf("finish T%d", i), report4...)
+		p.yes("lead", fmt.Sprintf("accept T%d", i), "看过文件，是对的")
+	}
+	p.no("先整理再派新活", "lead", "add 新的")
+	p.yes("worker", "add 别的问题") // 岗位提议和用户直接交代的不受影响
+	p.yes("worker", "add 用户要的", "--from-user")
+	p.yes("lead", "retro", "--done", "时间花在返工，改了任务单写法")
+	p.yes("lead", "add 新的")
+	p.put(".desk/notes/all.md", strings.Repeat("- 一条\n", 15))
+	p.has(p.yes("lead", "next"), "补充规则太长")
+	p.yes("lead", "add 还能派")
+	p.put(".desk/notes/all.md", strings.Repeat("长", 2500)) // 挤成一行也算长
+	p.no("约 25 行", "lead", "add 不能派")
+	p.conf(func(c *Config) { c.NotesLines = 0 })
+	p.yes("lead", "add 不管长短")
+}
+
 func TestSlowWarning(t *testing.T) {
 	p := setup(t)
 	op := func(sec string, more ...string) string {

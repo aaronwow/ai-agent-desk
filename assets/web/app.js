@@ -44,7 +44,7 @@ async function act(name, data) {
 
 function state(t) {
   const wait = t.status === "todo" && t.waits.length;
-  return el("span", {cls: "tag " + t.status, title: t.held || null}, wait ? "等 " + t.waits.map(n => "T" + n).join("、") : t.held ? "等文件" : S.names[t.status]);
+  return el("span", {cls: "tag " + t.status, title: t.held || null}, wait ? "等 " + t.waits.map(n => "T" + n).join("、") : t.status === "todo" && t.locked ? "等放行" : t.held ? "等文件" : S.names[t.status]);
 }
 const row = t => el("button", {cls: "row", onclick: () => open(t.num)},
   el("span", {cls: "tag"}, "T" + t.num), el("span", {cls: "grow"}, t.title), el("span", {cls: "tag"}, role(t.role).name), state(t));
@@ -107,7 +107,7 @@ async function open(num) {
   const x = d.times, spent = [["等人领", x.wait], ["制作", x.work], ["等验收", x.review], ["停着", x.stopped], ["机器操作", x.machine], ["等机器", x.queue]].filter(p => p[1] >= 1).map(p => p[0] + " " + span(p[1])).join("　");
   const link = list => list.map(n => el("button", {onclick: () => open(n)}, "T" + n + " " + task(n).title));
   box.replaceChildren(el("h2", {}, "T" + num + " " + t.title), el("p", {cls: "soft"}, [S.names[s], role(t.role).name, "层次 " + t.layer + (S.layers[t.layer] ? " " + S.layers[t.layer] : ""), "P" + t.prio].join("　")),
-    t.reason && el("p", {}, "要注意：" + t.reason), t.held && el("p", {}, "等文件：" + t.held),
+    t.reason && el("p", {}, "要注意：" + t.reason), t.gate && el("p", {}, (t.locked ? "等放行：" : "已放行：") + t.gate), t.held && el("p", {}, "等文件：" + t.held),
     el("h3", {}, "目标"), el("pre", {}, t.goal || "没写"), el("h3", {}, "怎么算完成"), el("pre", {}, t.accept || "没写，领取前要补"),
     d.scope.length && el("h3", {}, "可以改的范围"), d.scope.length && el("p", {}, d.scope.join("、")),
     ...(d.needs.length ? [el("h3", {}, "前置"), el("div", {cls: "tools"}, link(d.needs))] : []),
@@ -146,7 +146,7 @@ const pages = {
       S.retro.due && card("该复盘了", el("p", {}, `上次复盘后又完成了 ${S.retro.since} 项，负责人会看时间花在哪、哪里要改。`)),
       el("div", {cls: "two"},
         card("可以开工", ready.length ? ready.slice(0, 8).map(row) : none("没有能马上开工的"), ready.length > 8 && none(`还有 ${ready.length - 8} 项`),
-          rest.length && el("p", {cls: "soft small"}, `另有 ${rest.length} 项在等前置或等文件`)),
+          rest.length && el("p", {cls: "soft small"}, `另有 ${rest.length} 项在等前置、等放行或等文件`)),
         card("进度", layers.length ? layers.map(l => {
           const all = counted.filter(x => x.layer === l), done = all.filter(x => x.status === "done").length, i = el("i");
           i.style.width = done / all.length * 100 + "%";

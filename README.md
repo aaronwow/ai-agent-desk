@@ -38,6 +38,18 @@ Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
 
 看板：双击 `.desk\desk.exe`。
 
+## 先定稿再开工
+
+设计、图纸这类要先点头的，让负责人把后面的任务挂到一道闸上。没放行谁都领不了，看板上写着“等放行”。
+
+```powershell
+.desk\desk.exe gate 登录页 --add T5 T6 --as lead
+```
+
+```powershell
+.desk\desk.exe gate 登录页 --open "图和文字一致，用户点过头" --as lead
+```
+
 ## 岗位知识怎么跟着项目更新
 
 不用你管，它自己转：
@@ -45,7 +57,7 @@ Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
 1. 岗位做任务时学到的东西，例如接口在哪、哪一步有坑，记成一条经验，写明给哪些岗位、和哪些文件有关。
 2. 用得上的岗位开工、领任务时会看到。对话还开着的，下次运行命令时会收到提醒。
 3. 有关的文件后来被改过，这条经验会标成“用前先核对”。核对后更新或作废。
-4. 每完成 10 项，负责人整理一次，把必须遵守的升成规矩。
+4. 每完成 10 项，负责人整理一次，把必须遵守的升成规矩。拖到 20 项还没整理，就不能再派新活。
 
 看板的“经验”页能看到每个岗位积累了什么。岗位手册本身不变，换个项目还能用。
 
@@ -65,7 +77,7 @@ Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
 
 | `.desk` 里的文件 | 用途 |
 |---|---|
-| `config.json` | 看板端口、同时做几项（0 不限）、重操作同时跑几个、公用文件、复盘间隔、耗时上限、交付时自动跑的检查 |
+| `config.json` | 看板端口、同时做几项（0 不限）、重操作同时跑几个和谁先（`heavy_order`）、公用文件、复盘间隔、补充规则最多几行（`notes_lines`）、耗时上限、交付时自动跑的检查 |
 | `rules.json` | 本项目的写法限制，格式同 skill 的 `rules.json` |
 | `notes/all.md`、`notes/岗位编号.md` | 本项目对流程和岗位的补充 |
 | `roles/岗位编号.md` | 本项目自己加的岗位 |
@@ -73,6 +85,7 @@ Copy-Item -Recurse D:\ProjectDesk\skills\game .desk\skills\game
 ```json
 {
   "heavy": ["build"],
+  "heavy_order": [["lead"], ["server"]],
   "shared": ["server/cmd/server/main.go"],
   "checks": [{"name": "单元测试", "when": ["server/**"], "cmd": "cd server && go test ./...", "minutes": 10}],
   "limits": {"build": 300}

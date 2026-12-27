@@ -23,8 +23,10 @@
 
 ## 建任务
 
+- 目录和文件放法先定下来，写进项目文档。没有现成的就用 [文件怎么放](files.md)。
+- 要用户或你先点头的，建任务时写上 `gate`，定稿前没人能领。
 - 只细拆最近要做的一层，后面的写成大项，到时候再拆。起步计划已经建出来的后几层可以留着，轮到时再改。
 - 每项写清目标、怎么算完成、归哪个岗位、能改哪些文件。**范围写得越具体，能同时开的线越多。**
-- 一批任务写成 JSON 数组，用 `desk add --file 文件 --as lead` 一次建好。字段：`key`、`title`、`role`、`goal`、`accept`、`layer`、`prio`、`needs`、`scope`。`needs` 可以写同一批里的 `key`。
+- 一批任务写成 JSON 数组，用 `desk add --file 文件 --as lead` 一次建好。字段：`key`、`title`、`role`、`goal`、`accept`、`layer`、`prio`、`needs`、`scope`、`gate`。`needs` 可以写同一批里的 `key`。
 
 建完告诉用户三件事：一共几项、现在能同时开哪几项、看板怎么打开（`desk serve`）。然后问他要怎么开工：你来开对话和子 Agent，还是他自己开。

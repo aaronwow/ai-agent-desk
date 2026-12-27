@@ -46,7 +46,9 @@ type Config struct {
 	MaxRunning int                 `json:"max_running"` // 同时最多几项在做，0 表示不限
 	HeavySlots int                 `json:"heavy_slots"` // 编译这类重操作同时最多跑几个
 	Heavy      []string            `json:"heavy"`       // 除 skill 标出的以外，还有哪些操作算重操作
-	RetroEvery int                 `json:"retro_every"` // 每验收几项提醒复盘，0 表示不提醒
+	HeavyOrder [][]string          `json:"heavy_order"` // 重操作谁先，一行一档，写岗位编号。同一档先到先做
+	RetroEvery int                 `json:"retro_every"` // 每验收几项提醒复盘，拖到两倍就不能派新活，0 表示不管
+	NotesLines int                 `json:"notes_lines"` // 一份 notes 最多几行，超过两倍就不能派新活，0 表示不管
 	Shared     []string            `json:"shared"`      // 大家都会改几行的文件，不算占用
 	Limits     map[string]float64  `json:"limits"`      // 操作的耗时上限，单位秒
 	Checks     []Check             `json:"checks"`      // 交付时自动跑
@@ -99,6 +101,9 @@ alter table fact add column roles text not null default '[]';
 alter table fact add column files text not null default '[]';
 alter table fact add column general integer not null default 0;
 create table seen(who text primary key, num integer not null, books text not null default '{}');
+`, `
+alter table task add column gate text not null default '';
+create table gate(name text primary key, opened integer not null, who text not null, why text not null, at real not null);
 `}
 
 const schema = `
@@ -167,7 +172,7 @@ func locate() (home, root string) {
 }
 
 func readConfig(home string) Config {
-	c := Config{Port: 8766, HeavySlots: 1, RetroEvery: 10, Heavy: []string{}, Shared: []string{}, Limits: map[string]float64{}, Checks: []Check{}, Attached: map[string]Attached{}}
+	c := Config{Port: 8766, HeavySlots: 1, RetroEvery: 10, NotesLines: 60, HeavyOrder: [][]string{}, Heavy: []string{}, Shared: []string{}, Limits: map[string]float64{}, Checks: []Check{}, Attached: map[string]Attached{}}
 	if data, err := os.ReadFile(filepath.Join(home, "config.json")); err == nil {
 		if err := json.Unmarshal(trimBOM(data), &c); err != nil {
 			halt("config.json 写错了：%v", err)

@@ -34,4 +34,4 @@
 | 质量组 qa | qa-function | 功能测试 |
 | | qa-performance | 性能与稳定性测试 |
 
-负责人（制作人）编号 lead，手册是 ../producer.md，不在本目录。
+负责人（制作人）编号 lead，手册是 ../SKILL.md，不在本目录。

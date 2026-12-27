@@ -20,10 +20,10 @@ var unfinished = []string{"proposed", "todo", "running", "review", "blocked", "p
 var movable = []string{"proposed", "todo", "blocked", "paused"}
 
 type Task struct {
-	Num, Layer, Prio, Merged                                               int
-	Title, Goal, Accept, Role, Status, Holder, Place, Base, Result, Reason string
-	Pinned, Created, Updated, Started, Finished, Spent                     float64
-	Scope, Files                                                           []string
+	Num, Layer, Prio, Merged                                                     int
+	Title, Goal, Accept, Role, Status, Holder, Place, Base, Result, Reason, Gate string
+	Pinned, Created, Updated, Started, Finished, Spent                           float64
+	Scope, Files                                                                 []string
 }
 
 type Result struct {
@@ -41,7 +41,7 @@ type Ran struct {
 func toTask(r Row) Task {
 	t := Task{Num: r.int("num"), Layer: r.int("layer"), Prio: r.int("prio"), Merged: r.int("merged"),
 		Title: r.str("title"), Goal: r.str("goal"), Accept: r.str("accept"), Role: r.str("role"), Status: r.str("status"), Holder: r.str("holder"),
-		Place: r.str("place"), Base: r.str("base"), Result: r.str("result"), Reason: r.str("reason"),
+		Place: r.str("place"), Base: r.str("base"), Result: r.str("result"), Reason: r.str("reason"), Gate: r.str("gate"),
 		Pinned: r.num("pinned"), Created: r.num("created"), Updated: r.num("updated"), Started: r.num("started"), Finished: r.num("finished"), Spent: r.num("spent")}
 	must(json.Unmarshal([]byte(r.str("scope")), &t.Scope))
 	must(json.Unmarshal([]byte(r.str("files")), &t.Files))
@@ -152,11 +152,11 @@ func (d *Desk) clash(num int, scope []string) string {
 	return ""
 }
 
-// queue 是前置都满足的待做任务，按该做的先后：插队、底层、优先级、能解开多少后续。
+// queue 是前置都满足、也放行了的待做任务，按该做的先后：插队、底层、优先级、能解开多少后续。
 func (d *Desk) queue() []Task {
-	out, weight := []Task{}, map[int]int{}
+	out, weight, locked := []Task{}, map[int]int{}, d.shutGates()
 	for _, t := range d.tasks("todo") {
-		if len(d.late(t.Num)) == 0 {
+		if len(d.late(t.Num)) == 0 && !locked[t.Gate] {
 			out = append(out, t)
 			weight[t.Num] = len(d.unlocks(t.Num))
 		}
@@ -286,6 +286,7 @@ type Item struct {
 	Prio   *int     `json:"prio"`
 	Needs  []string `json:"needs"`
 	Scope  []string `json:"scope"`
+	Gate   string   `json:"gate"` // 挂在哪道闸上，放行后才能领
 	num    int
 }
 
@@ -316,8 +317,12 @@ func (d *Desk) insert(i Item, told bool) int {
 	if i.Scope == nil {
 		i.Scope = []string{}
 	}
-	num := d.exec("insert into task(title,goal,accept,role,layer,prio,status,scope,created,updated) values(?,?,?,?,?,?,?,?,?,?)",
-		need(i.Title, "标题", 2), strings.TrimSpace(i.Goal), strings.TrimSpace(i.Accept), i.Role, layer, prio, status, compact(i.Scope), now(), now())
+	i.Gate = strings.TrimSpace(i.Gate)
+	if i.Gate != "" {
+		d.newGate(i.Gate)
+	}
+	num := d.exec("insert into task(title,goal,accept,role,layer,prio,status,scope,gate,created,updated) values(?,?,?,?,?,?,?,?,?,?,?)",
+		need(i.Title, "标题", 2), strings.TrimSpace(i.Goal), strings.TrimSpace(i.Accept), i.Role, layer, prio, status, compact(i.Scope), i.Gate, now(), now())
 	d.log("add", num, map[string]any{"title": i.Title, "role": i.Role, "status": status, "told": told})
 	return num
 }
@@ -325,6 +330,9 @@ func (d *Desk) insert(i Item, told bool) int {
 // add 建一批任务。needs 可以写已有编号，也可以写同一批里的 key。told 表示用户在对话里直接交代的，不用负责人再采纳。
 func (d *Desk) add(items []Item, told bool) []Task {
 	d.named()
+	if !told {
+		d.debt()
+	}
 	keys := map[string]int{}
 	d.write(func() {
 		for i := range items {
@@ -434,6 +442,7 @@ func (d *Desk) pause(key, why string) {
 	d.move(key, "暂停", []string{"proposed", "todo", "blocked"}, "paused", why, "暂停的原因")
 }
 func (d *Desk) resume(key, why string) {
+	d.debt()
 	d.move(key, "恢复", []string{"paused", "blocked"}, "todo", why, "可以恢复的理由")
 }
 func (d *Desk) shut(key, why string) {
@@ -452,6 +461,7 @@ func (d *Desk) pick(key, why string) {
 		if late := d.late(t.Num); len(late) > 0 {
 			halt("前置还没完成：%s", ids(late))
 		}
+		d.checkGate(t)
 		d.put(t.Num, map[string]any{"pinned": now()})
 		d.say(t.Num, "插队", why)
 		d.log("pick", t.Num, map[string]any{"why": why})
@@ -474,6 +484,9 @@ func (d *Desk) merge(key string, others []string, why string) {
 			}
 			if o.Role != t.Role {
 				halt("T%d 归 %s，T%d 归 %s。一项任务只归一个岗位，不能合并", o.Num, o.Role, t.Num, t.Role)
+			}
+			if o.Gate != t.Gate {
+				halt("T%d 和 T%d 要等的放行不一样，先用 gate 改成一样再合并", o.Num, t.Num)
 			}
 			goal += fmt.Sprintf("\n\n并入 T%d %s\n%s", o.Num, o.Title, o.Goal)
 			accept += "\n" + o.Accept
@@ -530,6 +543,9 @@ func (d *Desk) split(key string, items []Item, why string) []Task {
 			if i.Prio == nil {
 				i.Prio = &t.Prio
 			}
+			if i.Gate == "" {
+				i.Gate = t.Gate
+			}
 			num := d.insert(i, false)
 			for _, n := range up {
 				d.link(num, n.Num)
@@ -574,6 +590,7 @@ func (d *Desk) take(key string, extra []string) Task {
 			if late := d.late(t.Num); len(late) > 0 {
 				halt("前置还没完成：%s", ids(late))
 			}
+			d.checkGate(t)
 			if t.Role != d.role {
 				halt("T%d %s 归 %s（%s），你是 %s。各岗位只做自己的任务", t.Num, t.Title, d.roles[t.Role].Name, t.Role, d.who)
 			}

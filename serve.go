@@ -15,7 +15,7 @@ import (
 // 看板。只在本机打开，身份是用户本人，所有写入走与命令行相同的规则。
 
 func (d *Desk) state() Row {
-	tasks := d.rows("select num,title,goal,accept,role,layer,prio,pinned,status,holder,reason,merged,started,updated from task order by layer,prio,num")
+	tasks := d.rows("select num,title,goal,accept,role,layer,prio,pinned,status,holder,reason,merged,started,updated,gate from task order by layer,prio,num")
 	done, needs := map[int]bool{}, map[int][]int{}
 	for _, t := range tasks {
 		done[t.int("num")] = t.str("status") == "done"
@@ -24,6 +24,7 @@ func (d *Desk) state() Row {
 		needs[r.int("task")] = append(needs[r.int("task")], r.int("onto"))
 	}
 	open, held := d.ready()
+	locked := d.shutGates()
 	for _, t := range tasks {
 		n, waits := t.int("num"), []int{}
 		for _, o := range needs[n] {
@@ -31,7 +32,7 @@ func (d *Desk) state() Row {
 				waits = append(waits, o)
 			}
 		}
-		t["waits"], t["held"] = waits, held[n]
+		t["waits"], t["held"], t["locked"] = waits, held[n], locked[t.str("gate")]
 	}
 	facts := []Row{}
 	for _, f := range d.facts(false) {

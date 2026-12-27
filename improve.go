@@ -1,12 +1,8 @@
 package main
 
 import (
-	"fmt"
-	"os"
-	"path/filepath"
 	"sort"
 	"strings"
-	"time"
 )
 
 // 计时、重操作排队、复盘和改进。
@@ -36,39 +32,6 @@ func (d *Desk) known(op, fresh string) {
 			have = NONE
 		}
 		halt("没有“%s”这个操作名。已有：%s。确实是新的就加 --new 说明", op, have)
-	}
-}
-
-// queueUp 让重操作排队：同时跑的个数到了上限就等。返回放开的办法和等了多久。
-func (d *Desk) queueUp(op string) (func(), float64) {
-	if !d.operations()[op].Heavy {
-		return func() {}, 0
-	}
-	start, told := now(), false
-	for {
-		var busy []string
-		for i := 0; i < max(d.conf.HeavySlots, 1); i++ {
-			path := filepath.Join(d.home, "data", fmt.Sprintf("heavy-%d", i))
-			f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
-			must(err)
-			if tryLock(f) {
-				f.Truncate(0)
-				f.WriteAt([]byte(d.who+" 在跑 "+op+"，"+when(now())+" 开始"), 0)
-				waited := 0.0
-				if told {
-					waited = now() - start
-				}
-				return func() { f.Close() }, waited
-			}
-			text, _ := os.ReadFile(path)
-			busy = append(busy, string(text))
-			f.Close()
-		}
-		if !told {
-			told = true
-			fmt.Fprintf(os.Stderr, "[排队] %s。轮到后自动开始\n", strings.Join(busy, "；"))
-		}
-		time.Sleep(time.Second)
 	}
 }
 

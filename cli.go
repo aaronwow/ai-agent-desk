@@ -234,6 +234,8 @@ func (d *Desk) short(t Task) string {
 			nums = append(nums, n.Num)
 		}
 		state = "等前置 " + tids(nums)
+	} else if t.Status == "todo" && d.shutGates()[t.Gate] {
+		state = "等放行"
 	}
 	if t.Pinned > 0 {
 		state += "（插队）"
@@ -340,6 +342,9 @@ func (d *Desk) brief(t Task, full bool) string {
 	}
 	out = append(out, "", "目标", or(t.Goal, "（没写）"), "", "怎么算完成", or(t.Accept, "（没写，领取前要补）"), "",
 		"可以改的范围："+or(strings.Join(t.Scope, "、"), "（还没定，领取时用 --scope 写）"))
+	if t.Gate != "" {
+		out = append(append(out, "", "放行"), d.gateLines(t.Gate)...)
+	}
 	if l := d.needs(t.Num); len(l) > 0 {
 		out = append(out, "", "前置")
 		for _, n := range l {
@@ -442,9 +447,7 @@ func (d *Desk) overview() string {
 	}
 	add("先答复岗位的提问", d.askLines("lead"))
 	add("等验收", d.lines(d.tasks("review")))
-	if d.retroDue() {
-		out = append(out, fmt.Sprintf("该复盘了：上次复盘后又完成 %d 项。运行 %s retro --as lead", d.sinceRetro(), RUN))
-	}
+	out = append(out, d.dues()...)
 	open, held := d.ready()
 	title := "可以同时开工（范围互不重叠的才能一起派）"
 	if d.full() {
@@ -459,6 +462,9 @@ func (d *Desk) overview() string {
 		}
 	}
 	add("等别人改完文件", wait)
+	if shut := sortedKeys(d.shutGates()); len(shut) > 0 {
+		add("等放行，放行前谁都领不了", d.gateLines(shut...))
+	}
 	add("待定的提议，决定做不做", d.lines(d.tasks("proposed")))
 	add("等用户答复", d.askLines("user"))
 	if len(out) == 0 {
@@ -801,14 +807,19 @@ func init() {
 		{"list", "列任务", 0, 0, "", "status+ role dept layer q", listTasks},
 		{"show", "任务单", 1, 1, "T1", "full!", func(d *Desk, a Args) string { return d.brief(d.task(a.at(0)), a.has("full")) }},
 		{"roles", "岗位表", 0, 0, "", "", func(d *Desk, a Args) string { return d.roleTable() }},
-		{"send", "写出派工消息，由你发给那个岗位的对话", 1, 1, "T1", "", func(d *Desk, a Args) string { return d.message(d.task(a.at(0))) }},
+		{"send", "写出派工消息，由你发给那个岗位的对话", 1, 1, "T1", "", func(d *Desk, a Args) string {
+			d.debt()
+			t := d.task(a.at(0))
+			d.checkGate(t)
+			return d.message(t)
+		}},
 
-		{"add", "建任务。负责人建的直接待做，岗位建的是提议", 0, 1, "标题", "role goal accept layer prio needs+ scope+ file from-user!", func(d *Desk, a Args) string {
+		{"add", "建任务。负责人建的直接待做，岗位建的是提议", 0, 1, "标题", "role goal accept layer prio needs+ scope+ gate file from-user!", func(d *Desk, a Args) string {
 			list := []Item{}
 			if a.has("file") {
 				list = readItems(a.raw("file"))
 			} else {
-				list = append(list, Item{Title: words2(a.at(0)), Role: a.raw("role"), Goal: a.str("goal"), Accept: a.str("accept"), Layer: a.num("layer"), Prio: a.num("prio"), Needs: a.list("needs"), Scope: a.list("scope")})
+				list = append(list, Item{Title: words2(a.at(0)), Role: a.raw("role"), Goal: a.str("goal"), Accept: a.str("accept"), Layer: a.num("layer"), Prio: a.num("prio"), Needs: a.list("needs"), Scope: a.list("scope"), Gate: a.str("gate")})
 			}
 			made := d.add(list, a.has("from-user"))
 			out := strings.Join(d.lines(made), "\n")
@@ -851,6 +862,13 @@ func init() {
 		{"need", "改前置", 1, 1, "T1", "add+ drop+", func(d *Desk, a Args) string {
 			d.need(a.at(0), a.list("add"), a.list("drop"))
 			return show(d, a.at(0))
+		}},
+		{"gate", "放行：不写名称就列出。没放行时，挂在上面的任务领不了", 0, 1, "名称", "add+ drop+ open close", func(d *Desk, a Args) string {
+			if len(a.pos) == 0 {
+				return or(strings.Join(d.gateLines(), "\n"), "没有要放行的")
+			}
+			d.gate(a.at(0), a.list("add"), a.list("drop"), a.str("open"), a.str("close"))
+			return strings.Join(d.gateLines(strings.TrimSpace(a.at(0))), "\n")
 		}},
 		{"approve", "采纳提议", 1, 1, "T1", "", func(d *Desk, a Args) string { d.approve(a.at(0)); return show(d, a.at(0)) }},
 		why("pick", "插队，排到最前", (*Desk).pick),
@@ -953,6 +971,7 @@ func init() {
 		}},
 
 		{"run", "运行慢操作并计时，重操作自动排队", 1, 1, "操作名 [选项] -- 命令", "new seconds failed!", (*Desk).timed},
+		{"queue", "重操作谁在跑、谁在排", 0, 0, "", "", func(d *Desk, a Args) string { return d.queueText() }},
 		{"times", "时间去向，写任务编号就只看那一项", 0, 1, "T1", "", func(d *Desk, a Args) string {
 			if len(a.pos) == 0 {
 				return or(strings.Join(d.opTable(d.ops(0)), "\n"), "还没有计时")
