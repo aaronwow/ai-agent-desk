@@ -15,6 +15,9 @@ import (
 
 const showFacts = 40 // 开工时最多列几条
 
+// LIBRARY 写给资料库的经验：开工和更新时不列，领任务碰到相关文件或用 recall 查才出现。
+const LIBRARY = "library"
+
 type Fact struct {
 	Num, Task                                      int
 	Key, Title, Body, Bounds, Evidence, Level, Who string
@@ -161,14 +164,43 @@ func factLines(list []Fact, limit int) (out []string) {
 }
 
 type Lesson struct {
-	Key, Title, Body, Bounds, Evidence, Level, Task string
-	Roles, Files                                    []string
-	General, Update                                 bool
+	Key      string   `json:"key"`
+	Title    string   `json:"title"`
+	Body     string   `json:"body"`
+	Bounds   string   `json:"bounds"`
+	Evidence string   `json:"evidence"`
+	Level    string   `json:"level"`
+	Task     string   `json:"task"`
+	Roles    []string `json:"for"`
+	Files    []string `json:"files"`
+	General  bool     `json:"general"`
+	Update   bool     `json:"update"`
 }
 
-func (d *Desk) learn(l Lesson) (num int) {
+// learnAll 一次记一批，有一条不合格就全部不记。
+func (d *Desk) learnAll(list []Lesson) int {
 	d.named()
+	d.write(func() {
+		have, seen := map[string]bool{}, map[string]bool{}
+		for _, f := range d.facts(false) {
+			have[f.Key] = true
+		}
+		for i, l := range list {
+			l = d.checkLesson(l)
+			if have[l.Key] || seen[l.Key] {
+				halt("第 %d 条的关键词 %s 已经有了，换一个，或单独用 --update 更新", i+1, l.Key)
+			}
+			seen[l.Key] = true
+			d.record(d.lessonFact(l))
+		}
+	})
+	return len(list)
+}
+
+// checkLesson 查一条写得对不对，不碰数据。
+func (d *Desk) checkLesson(l Lesson) Lesson {
 	l.Key = strings.ToLower(strings.Trim(need(l.Key, "关键词", 2), "/"))
+	l.Title, l.Body = need(l.Title, "标题", 2), need(l.Body, "内容", 2)
 	if l.Level == "" {
 		l.Level = "confirmed"
 	}
@@ -180,10 +212,33 @@ func (d *Desk) learn(l Lesson) (num int) {
 	}
 	for _, r := range l.Roles {
 		_, ok := d.roles[r]
-		if !ok && r != "all" && !slices.ContainsFunc(d.departments(), func(x Dept) bool { return x.ID == r }) {
-			halt("--for 写岗位编号、部门编号或 all，没有 %s", r)
+		if !ok && r != "all" && r != LIBRARY && !slices.ContainsFunc(d.departments(), func(x Dept) bool { return x.ID == r }) {
+			halt("--for 写岗位编号、部门编号、all 或 library，没有 %s", r)
 		}
 	}
+	return l
+}
+
+func (d *Desk) lessonFact(l Lesson) Fact {
+	if len(l.Roles) == 0 {
+		l.Roles = []string{d.role}
+		if d.role == "lead" || d.role == "reviewer" {
+			l.Roles = []string{"all"}
+		}
+	}
+	if r := d.role; r != "lead" && r != "reviewer" && !slices.Contains(l.Roles, LIBRARY) && !d.serves(Fact{Roles: l.Roles}, r) {
+		l.Roles = append(slices.Clone(l.Roles), r) // 接手自己岗位的新对话也要看到
+	}
+	task := d.current()
+	if l.Task != "" {
+		task = d.task(l.Task).Num
+	}
+	return Fact{Key: l.Key, Title: l.Title, Body: l.Body, Bounds: l.Bounds, Evidence: l.Evidence, Level: l.Level, Task: task, Roles: l.Roles, Files: l.Files, General: l.General}
+}
+
+func (d *Desk) learn(l Lesson) (num int) {
+	d.named()
+	l = d.checkLesson(l)
 	d.write(func() {
 		if old, ok := d.fact(l.Key); ok && old.Key == l.Key && old.Level != "withdrawn" {
 			if !l.Update {
@@ -199,20 +254,7 @@ func (d *Desk) learn(l Lesson) (num int) {
 		} else if l.Update {
 			halt("还没有 %s 这一条，去掉 --update", l.Key)
 		}
-		if len(l.Roles) == 0 {
-			l.Roles = []string{d.role}
-			if d.role == "lead" || d.role == "reviewer" {
-				l.Roles = []string{"all"}
-			}
-		}
-		if r := d.role; r != "lead" && r != "reviewer" && !d.serves(Fact{Roles: l.Roles}, r) {
-			l.Roles = append(slices.Clone(l.Roles), r) // 接手自己岗位的新对话也要看到
-		}
-		task := d.current()
-		if l.Task != "" {
-			task = d.task(l.Task).Num
-		}
-		num = d.record(Fact{Key: l.Key, Title: need(l.Title, "标题", 2), Body: need(l.Body, "内容", 2), Bounds: l.Bounds, Evidence: l.Evidence, Level: l.Level, Task: task, Roles: l.Roles, Files: l.Files, General: l.General})
+		num = d.record(d.lessonFact(l))
 	})
 	return
 }
@@ -366,11 +408,11 @@ func (d *Desk) tidy(from float64) (out []string) {
 		list  []string
 	}{{"  可能过时，请对应岗位核对", stale}, {"  一直待核的", open}, {"  换个项目也成立的，建议带回 skill 源文件夹", general}} {
 		if len(x.list) > 0 {
-			out = append(append(out, x.title), x.list...)
+			out = append(append(out, fmt.Sprintf("%s（%d 条）", x.title, len(x.list))), x.list[:min(len(x.list), 15)]...)
 		}
 	}
 	for _, r := range sortedKeys(count) {
-		if count[r] > 25 {
+		if count[r] > 25 && r != LIBRARY {
 			out = append(out, fmt.Sprintf("  写给 %s 的有 %d 条，太多了，合并或作废一些", r, count[r]))
 		}
 	}

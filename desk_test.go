@@ -1005,3 +1005,34 @@ func freePort() int {
 	defer l.Close()
 	return l.Addr().(*net.TCPAddr).Port
 }
+
+// 从别的系统搬来时：一批任务带说明，一批资料只在用得上时出现。
+func TestMoveInFromAnotherTracker(t *testing.T) {
+	p := setup(t)
+	p.put("in/tasks.json", `[{"key":"OLD-1","title":"底座","role":"worker","goal":"旧编号 OLD-1","accept":"能跑","note":"上次停在第三步"},
+		{"key":"OLD-2","title":"上层","role":"worker","goal":"旧编号 OLD-2","accept":"能跑","needs":["OLD-1"],"scope":["src/up"]}]`)
+	p.yes("lead", "add --file in/tasks.json")
+	p.has(p.yes("worker", "show T1"), "上次停在第三步")
+	p.has(p.yes("worker", "list --q old-2"), "T2")
+	one := `{"key":"a/b","title":"甲条","body":"内容甲","evidence":"读过","for":["library"],"files":["src/up/x.txt"]}`
+	p.put("in/bad.json", `[`+one+`,{"key":"c/d","title":"乙条","body":"没写依据","for":["library"]}]`)
+	p.no("--evidence", "lead", "learn --file in/bad.json")
+	p.has(p.yes("", "recall a/b"), "没有查到") // 有一条不合格，前面的也不留
+	p.put("in/facts.json", `[`+one+`]`)
+	p.has(p.yes("lead", "learn --file in/facts.json"), "1 条")
+	p.no("已经有了", "lead", "learn --file in/facts.json")
+	p.no("三样", "lead", "learn a/c 只有标题")
+	p.hasNot(p.yes("worker", "start"), "内容甲")
+	p.has(p.yes("", "recall 内容甲"), "K1")
+	p.has(p.yes("worker", "show T2"), "内容甲")
+}
+
+func TestWhoIsEditing(t *testing.T) {
+	p := setup(t)
+	p.job("甲", "src")
+	p.has(p.yes("", "who src/a.txt"), "没人在改")
+	p.yes("worker", "take T1")
+	p.has(p.yes("", "who src/a.txt docs/b.md"), "T1 任务甲（worker）")
+	p.has(p.yes("", "who src/a.txt --json"), `"holder":"worker"`)
+	p.hasNot(p.yes("", "who docs/b.md --json"), "worker")
+}

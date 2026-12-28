@@ -152,6 +152,21 @@ func (d *Desk) clash(num int, scope []string) string {
 	return ""
 }
 
+// editing 是这些文件正在被哪些任务改。给项目自己的编译和合并脚本查。
+func (d *Desk) editing(paths []string) []Row {
+	out := []Row{}
+	for _, p := range paths {
+		who := []Row{}
+		for _, t := range d.tasks("running") {
+			if slices.ContainsFunc(t.Scope, func(s string) bool { return overlap(p, s) }) {
+				who = append(who, Row{"task": fmt.Sprintf("T%d", t.Num), "title": t.Title, "holder": t.Holder})
+			}
+		}
+		out = append(out, Row{"path": p, "shared": match(p, d.conf.Shared), "by": who})
+	}
+	return out
+}
+
 // queue 是前置都满足、也放行了的待做任务，按该做的先后：插队、底层、优先级、能解开多少后续。
 func (d *Desk) queue() []Task {
 	out, weight, locked := []Task{}, map[int]int{}, d.shutGates()
@@ -287,6 +302,7 @@ type Item struct {
 	Needs  []string `json:"needs"`
 	Scope  []string `json:"scope"`
 	Gate   string   `json:"gate"` // 挂在哪道闸上，放行后才能领
+	Note   string   `json:"note"` // 接手前要知道的，例如从别的系统搬来时的旧编号和上次停在哪
 	num    int
 }
 
@@ -323,6 +339,9 @@ func (d *Desk) insert(i Item, told bool) int {
 	}
 	num := d.exec("insert into task(title,goal,accept,role,layer,prio,status,scope,gate,created,updated) values(?,?,?,?,?,?,?,?,?,?,?)",
 		need(i.Title, "标题", 2), strings.TrimSpace(i.Goal), strings.TrimSpace(i.Accept), i.Role, layer, prio, status, compact(i.Scope), i.Gate, now(), now())
+	if n := strings.TrimSpace(i.Note); n != "" {
+		d.say(num, "说明", n)
+	}
 	d.log("add", num, map[string]any{"title": i.Title, "role": i.Role, "status": status, "told": told})
 	return num
 }

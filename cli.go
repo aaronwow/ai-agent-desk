@@ -886,6 +886,26 @@ func init() {
 		{"scope", "增减可以改的范围", 1, 1, "T1", "add+ drop+ why", func(d *Desk, a Args) string {
 			return "可以改：" + strings.Join(d.scope(a.at(0), a.list("add"), a.list("drop"), a.str("why")), "、")
 		}},
+		{"who", "这些文件正在被谁改，给脚本用时加 --json", 1, 9999, "文件 …", "json!", func(d *Desk, a Args) string {
+			rows, out := d.editing(a.pos), []string{}
+			if a.has("json") {
+				return compact(rows)
+			}
+			for _, r := range rows {
+				line := r["path"].(string) + "："
+				for _, t := range r["by"].([]Row) {
+					line += fmt.Sprintf("%s %s（%s）", t.str("task"), t.str("title"), t.str("holder"))
+				}
+				if len(r["by"].([]Row)) == 0 {
+					line += "没人在改"
+				}
+				if r["shared"].(bool) {
+					line += "，公用文件"
+				}
+				out = append(out, line)
+			}
+			return strings.Join(out, "\n")
+		}},
 		{"changes", "这项任务改了哪些文件", 1, 1, "T1", "", func(d *Desk, a Args) string {
 			t := d.task(a.at(0))
 			files, ok := d.touched(t)
@@ -946,7 +966,17 @@ func init() {
 			return "已答复"
 		}},
 		{"escalate", "转给用户决定", 2, 2, "Q1 理由", "", func(d *Desk, a Args) string { d.escalate(a.at(0), words2(a.at(1))); return "已转给用户" }},
-		{"learn", "记一条以后还用得上的经验", 3, 3, "关键词 标题 内容", "for+ evidence files+ bounds level task general! update!", func(d *Desk, a Args) string {
+		{"learn", "记一条以后还用得上的经验，或用 --file 一次记一批", 0, 3, "关键词 标题 内容", "for+ evidence files+ bounds level task general! update! file", func(d *Desk, a Args) string {
+			if a.has("file") {
+				list := []Lesson{}
+				if err := json.Unmarshal([]byte(words2("@"+a.raw("file"))), &list); err != nil {
+					halt("要一个 JSON 数组，每条有 key、title、body、evidence、for、files：%v", err)
+				}
+				return fmt.Sprintf("已记下 %d 条", d.learnAll(list))
+			}
+			if len(a.pos) != 3 {
+				halt("要写关键词、标题、内容三样")
+			}
 			n := d.learn(Lesson{Key: a.at(0), Title: a.at(1), Body: words2(a.at(2)), Bounds: a.str("bounds"), Evidence: a.str("evidence"), Level: a.raw("level"), Task: a.raw("task"),
 				Roles: a.list("for"), Files: a.list("files"), General: a.has("general"), Update: a.has("update")})
 			f, _ := d.fact(fmt.Sprintf("K%d", n))
