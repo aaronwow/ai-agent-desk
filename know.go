@@ -35,11 +35,12 @@ func (f Fact) row() Row {
 // facts 每个关键词只取最新一条，新的在前。
 func (d *Desk) facts(withdrawn bool) []Fact {
 	out, tasks := []Fact{}, d.tasks()
-	state, changed := map[int]Task{}, map[int][]string{}
-	for _, t := range tasks {
+	state := map[int]Task{}
+	touched := changes{}
+	for i, t := range tasks {
 		state[t.Num] = t
 		if t.Status == "review" || t.Status == "done" {
-			changed[t.Num] = t.result().Files
+			touched.add(i, t.result().Files)
 		}
 	}
 	for _, r := range d.rows("select * from fact where num in(select max(num) from fact group by key) order by num desc") {
@@ -53,14 +54,68 @@ func (d *Desk) facts(withdrawn bool) []Fact {
 		if t, ok := state[f.Task]; ok && t.Status != "done" {
 			f.Pending = f.Task
 		}
-		for _, t := range tasks {
-			if len(f.Files) > 0 && t.Num != f.Task && t.Finished > f.At && slices.ContainsFunc(changed[t.Num], func(p string) bool { return match(p, f.Files) }) {
-				f.Stale = t.Num
-			}
+		if i := touched.last(f.Files, func(i int) bool { return tasks[i].Num != f.Task && tasks[i].Finished > f.At }); i >= 0 {
+			f.Stale = tasks[i].Num
 		}
 		out = append(out, f)
 	}
 	return out
+}
+
+// changes 按路径和它的每一层上级文件夹记下改过它的任务（任务在列表里的位置）。
+// 经验有上千条、任务有几百项，逐对比较路径会让看板和命令慢到几秒。
+type changes struct {
+	under map[string][]int
+	files map[string][]int
+}
+
+func (c *changes) add(i int, paths []string) {
+	if c.under == nil {
+		c.under, c.files = map[string][]int{}, map[string][]int{}
+	}
+	for _, p := range paths {
+		p = clean(p)
+		c.files[p] = append(c.files[p], i)
+		for {
+			c.under[p] = append(c.under[p], i)
+			cut := strings.LastIndexByte(p, '/')
+			if cut < 0 {
+				break
+			}
+			p = p[:cut]
+		}
+	}
+}
+
+// last 在改过这些范围的任务里找位置最靠后且 ok 的一个，没有是 -1。范围的写法同 match。
+func (c changes) last(patterns []string, ok func(int) bool) int {
+	best := -1
+	take := func(list []int) {
+		for _, i := range list {
+			if i > best && ok(i) {
+				best = i
+			}
+		}
+	}
+	for _, p := range patterns {
+		switch p = clean(p); {
+		case p == NONE:
+		case p == "" || p == ".":
+			for _, list := range c.files {
+				take(list)
+			}
+		default:
+			take(c.under[p])
+			if strings.ContainsAny(p, "*?") {
+				for path, list := range c.files {
+					if match(path, []string{p}) {
+						take(list)
+					}
+				}
+			}
+		}
+	}
+	return best
 }
 
 // fact 按 K12 或关键词找。K12 后来更新过，就给最新的那条。

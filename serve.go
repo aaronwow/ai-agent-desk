@@ -6,8 +6,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -15,7 +17,7 @@ import (
 // 看板。只在本机打开，身份是用户本人，所有写入走与命令行相同的规则。
 
 func (d *Desk) state() Row {
-	tasks := d.rows("select num,title,goal,accept,role,layer,prio,pinned,status,holder,reason,merged,started,updated,gate from task order by layer,prio,num")
+	tasks := d.rows("select num,title,role,layer,prio,pinned,status,holder,reason,merged,started,updated,gate from task order by layer,prio,num")
 	done, needs := map[int]bool{}, map[int][]int{}
 	for _, t := range tasks {
 		done[t.int("num")] = t.str("status") == "done"
@@ -34,9 +36,13 @@ func (d *Desk) state() Row {
 		}
 		t["waits"], t["held"], t["locked"] = waits, held[n], locked[t.str("gate")]
 	}
-	facts := []Row{}
-	for _, f := range d.facts(false) {
-		facts = append(facts, f.row())
+	know, all := map[string]int{}, d.facts(false)
+	for _, id := range d.order {
+		for _, f := range all {
+			if d.serves(f, id) {
+				know[id]++
+			}
+		}
 	}
 	roles, ready, skills := []Role{}, []int{}, []Row{}
 	for _, id := range d.order {
@@ -49,7 +55,7 @@ func (d *Desk) state() Row {
 		skills = append(skills, Row{"name": s.Name, "about": s.About, "path": d.rel(s.Dir)})
 	}
 	return Row{"project": filepath.Base(filepath.Dir(d.home)), "names": names, "layers": d.layers(), "roles": roles, "departments": append([]Dept{}, d.departments()...), "skills": skills,
-		"tasks": tasks, "ready": ready, "asks": d.asks("", 0), "facts": facts, "stats": d.stats(), "ops": d.ops(0), "improves": d.improves(true),
+		"tasks": tasks, "ready": ready, "asks": d.asks("", 0), "know": know, "stats": d.stats(), "ops": d.ops(0), "improves": d.improves(true),
 		"retro": Row{"since": d.sinceRetro(), "every": d.conf.RetroEvery, "due": d.retroDue()}}
 }
 
@@ -62,7 +68,50 @@ func (d *Desk) detail(key string) Row {
 		}
 		return out
 	}
-	return Row{"notes": d.notes(t.Num), "times": d.times(t.Num), "needs": pick(d.needs(t.Num)), "unlocks": pick(d.unlocks(t.Num)), "scope": t.Scope, "message": d.message(t)}
+	return Row{"goal": t.Goal, "accept": t.Accept, "notes": d.notes(t.Num), "times": d.times(t.Num), "needs": pick(d.needs(t.Num)), "unlocks": pick(d.unlocks(t.Num)), "scope": t.Scope, "message": d.message(t)}
+}
+
+// find 返回标题、目标或验收条件里有这些词的任务编号。
+func (d *Desk) find(q string) Row {
+	words, nums := strings.Fields(strings.ToLower(q)), []int{}
+	for _, t := range d.tasks() {
+		text, hit := strings.ToLower(t.Title+"\n"+t.Goal+"\n"+t.Accept), len(words) > 0
+		for _, w := range words {
+			hit = hit && strings.Contains(text, w)
+		}
+		if hit {
+			nums = append(nums, t.Num)
+		}
+	}
+	return Row{"nums": nums}
+}
+
+const factsPerPage = 30
+
+// factPage 是经验页的一页。role 为空表示全部岗位，q 的写法同 recall。
+func (d *Desk) factPage(role, q string, page int) Row {
+	list := d.recall(q)
+	if role != "" {
+		list = slices.DeleteFunc(list, func(f Fact) bool { return !d.serves(f, role) })
+	}
+	pages := max((len(list)+factsPerPage-1)/factsPerPage, 1)
+	page = min(max(page, 1), pages)
+	out := []Row{}
+	for _, f := range list[min((page-1)*factsPerPage, len(list)):min(page*factsPerPage, len(list))] {
+		out = append(out, f.row())
+	}
+	return Row{"list": out, "total": len(list), "page": page, "pages": pages}
+}
+
+// stamp 在任务数据或设置改过后变化，网页用它避免反复拉同样的内容。
+func stamp(home string) string {
+	out := ""
+	for _, name := range []string{"data/desk.sqlite3", "data/desk.sqlite3-wal", "config.json"} {
+		if info, err := os.Stat(filepath.Join(home, name)); err == nil {
+			out += fmt.Sprintf("%d.%d;", info.ModTime().UnixNano(), info.Size())
+		}
+	}
+	return out
 }
 
 // Act 是网页发来的一步操作。
@@ -133,7 +182,27 @@ func handler(port int) http.Handler {
 	for path, name := range map[string]string{"/{$}": "index.html", "/app.js": "app.js", "/style.css": "style.css"} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) { http.ServeFileFS(w, r, assets, "assets/web/"+name) })
 	}
-	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) { work(w, func(d *Desk) any { return d.state() }) })
+	mux.HandleFunc("GET /api/state", func(w http.ResponseWriter, r *http.Request) {
+		home, _ := locate()
+		v := stamp(home) // 读之前取，读的过程中有改动下次会再拉
+		if home != "" && r.URL.Query().Get("v") == v {
+			reply(w, 200, Row{"same": true})
+			return
+		}
+		work(w, func(d *Desk) any {
+			s := d.state()
+			s["v"] = v
+			return s
+		})
+	})
+	mux.HandleFunc("GET /api/find", func(w http.ResponseWriter, r *http.Request) {
+		work(w, func(d *Desk) any { return d.find(r.URL.Query().Get("q")) })
+	})
+	mux.HandleFunc("GET /api/facts", func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		page, _ := strconv.Atoi(q.Get("page"))
+		work(w, func(d *Desk) any { return d.factPage(q.Get("role"), q.Get("q"), page) })
+	})
 	mux.HandleFunc("GET /api/home", func(w http.ResponseWriter, r *http.Request) {
 		work(w, func(d *Desk) any { return Row{"home": d.home} })
 	})

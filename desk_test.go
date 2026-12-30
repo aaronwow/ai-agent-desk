@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	neturl "net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -980,6 +981,16 @@ func TestBoard(t *testing.T) {
 	p.has(fmt.Sprint(s["tasks"]), "甲改")
 	_, one := call(url+"/api/task?num=1", nil)
 	p.has(fmt.Sprint(one["message"]), "take T1 --as worker")
+	p.has(fmt.Sprint(one["goal"], one["accept"]), fmt.Sprint(one["goal"]))
+	if _, same := call(url+"/api/state?v="+neturl.QueryEscape(fmt.Sprint(s["v"])), nil); same["same"] != true {
+		t.Errorf("没改过应该只回 same：%v", same)
+	}
+	_, hit := call(url+"/api/find?q="+neturl.QueryEscape("甲改"), nil)
+	p.has(fmt.Sprint(hit["nums"]), "1")
+	_, page := call(url+"/api/facts?page=9", nil)
+	if page["page"] != 1.0 || page["total"] != 0.0 {
+		t.Errorf("没有经验时应该是空的第一页：%v", page)
+	}
 	p.yes("lead", "ask 选哪个颜色 --user")
 	do(200, Row{"do": "answer", "id": "1", "text": "红"})
 	p.has(p.yes("", "asks"), "没有等答复")
